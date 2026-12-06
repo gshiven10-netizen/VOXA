@@ -1,0 +1,48 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: voxa
+      POSTGRES_PASSWORD: voxa_password
+      POSTGRES_DB: voxa_dev
+    ports:
+      - "5432:5432"
+    volumes:
+      - voxa_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U voxa -d voxa_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PORT: 5001
+      NODE_ENV: production
+      DATABASE_URL: postgresql://voxa:voxa_password@postgres:5432/voxa_dev?schema=public
+      JWT_SECRET: ${JWT_SECRET:-change_me_in_production}
+      CLIENT_URL: http://localhost:5173,http://localhost
+      LISTENER_AUTO_APPROVE: ${LISTENER_AUTO_APPROVE:-false}
+    ports:
+      - "5001:5001"
+
+  client:
+    build:
+      context: .
+      dockerfile: client/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - server
+    ports:
+      - "5173:80"
+
+volumes:
+  voxa_pgdata:

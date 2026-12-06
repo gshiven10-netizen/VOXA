@@ -1,0 +1,622 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum Role {
+  MEMBER
+  LISTENER
+  THERAPIST
+  ADMIN
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  SUSPENDED
+}
+
+enum VerificationStatus {
+  PENDING
+  UNDER_REVIEW
+  VERIFIED
+  REJECTED
+  CORRECTION_REQUIRED
+}
+
+enum CategoryType {
+  PEER
+  COMMUNITY
+  CLINICAL
+}
+
+enum MatchRequestStatus {
+  WAITING
+  MATCHED
+  CANCELLED
+  EXPIRED
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  RESCHEDULED
+  CANCELLED
+  COMPLETED
+  NO_SHOW
+}
+
+enum SessionType {
+  PEER_SUPPORT
+  PROFESSIONAL_CONSULTATION
+  COMMUNITY_VOICE
+}
+
+enum SessionStatus {
+  REQUESTED
+  PENDING_ACCEPTANCE
+  ACCEPTED
+  CONNECTING
+  ACTIVE
+  COMPLETED
+  CANCELLED
+  DECLINED
+  NO_SHOW
+  FAILED
+}
+
+enum ReportCategory {
+  HARASSMENT
+  INAPPROPRIATE_BEHAVIOR
+  CLINICAL_VIOLATION
+  FRAUD
+  SAFETY_CONCERN
+  OTHER
+}
+
+enum ReportStatus {
+  OPEN
+  INVESTIGATING
+  RESOLVED
+  DISMISSED
+}
+
+enum Severity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum CaseStatus {
+  OPEN
+  IN_REVIEW
+  ACTION_TAKEN
+  CLOSED
+}
+
+enum ConnectionStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+}
+
+enum NotificationType {
+  CALL_INCOMING
+  CALL_ACCEPTED
+  CALL_DECLINED
+  BOOKING_CONFIRMED
+  BOOKING_REMINDER
+  VERIFICATION_UPDATE
+  SAFETY_ALERT
+  SYSTEM
+}
+
+enum PaymentStatus {
+  PENDING
+  AUTHORIZED
+  CAPTURED
+  FAILED
+  REFUNDED
+}
+
+enum PaymentProvider {
+  RAZORPAY
+  STRIPE
+  DEMO_PAY
+}
+
+enum RefundStatus {
+  REQUESTED
+  PROCESSING
+  COMPLETED
+  REJECTED
+}
+
+enum PayoutStatus {
+  PENDING
+  PROCESSING
+  PAID
+  FAILED
+}
+
+model User {
+  id               String    @id @default(uuid())
+  voxaId           String?   @unique
+  email            String    @unique
+  passwordHash     String
+  role             Role      @default(MEMBER)
+  isEmailVerified  Boolean   @default(false)
+  isActive         Boolean   @default(true)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  profile             UserProfile?
+  listenerProfile     ListenerProfile?
+  professionalProfile ProfessionalProfile?
+  
+  matchRequestsAsMember MatchRequest[]        @relation("MemberMatchRequests")
+  bookingsAsMember      Booking[]             @relation("MemberBookings")
+  callSessionsAsMember  CallSession[]         @relation("MemberCallSessions")
+  callSessionsAsHost    CallSession[]         @relation("HostCallSessions")
+  sessionParticipants   SessionParticipant[]
+  givenFeedbacks        SessionFeedback[]     @relation("GivenFeedbacks")
+  receivedFeedbacks     SessionFeedback[]     @relation("ReceivedFeedbacks")
+  blockedUsers          BlockedUser[]         @relation("Blocker")
+  blockedByUsers        BlockedUser[]         @relation("Blocked")
+  filedReports          UserReport[]          @relation("Reporter")
+  receivedReports       UserReport[]          @relation("ReportedUser")
+  notifications         Notification[]
+  payments              Payment[]
+  consentRecords        ConsentRecord[]
+  auditLogs             AuditLog[]            @relation("AdminAuditLogs")
+  resolvedReports       UserReport[]          @relation("AdminResolvedReports")
+  handledSafetyCases    SafetyCase[]          @relation("AdminHandledCases")
+  safetyCasesAsAffected SafetyCase[]          @relation("AffectedCases")
+  safetyCasesAsReported SafetyCase[]          @relation("ReportedCases")
+  sentConnections       UserConnection[]      @relation("SentConnections")
+  receivedConnections   UserConnection[]      @relation("ReceivedConnections")
+
+  @@index([email])
+  @@index([role])
+}
+
+model UserConnection {
+  id          String           @id @default(uuid())
+  requesterId String
+  requester   User             @relation("SentConnections", fields: [requesterId], references: [id], onDelete: Cascade)
+  recipientId String
+  recipient   User             @relation("ReceivedConnections", fields: [recipientId], references: [id], onDelete: Cascade)
+  status      ConnectionStatus @default(PENDING)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  @@unique([requesterId, recipientId])
+  @@index([recipientId, status])
+}
+
+model UserProfile {
+  id                     String    @id @default(uuid())
+  userId                 String    @unique
+  user                   User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  displayName            String
+  avatarUrl              String?
+  bio                    String?
+  phone                  String?
+  city                   String?
+  country                String    @default("India")
+  preferredLanguage      String    @default("English")
+  preferredTopics        String[]  @default([])
+  notificationPrefs      Json?
+  anonymousName          String?
+  allowAnonymousMatching Boolean   @default(true)
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+}
+
+model ListenerProfile {
+  id                    String         @id @default(uuid())
+  userId                String         @unique
+  user                  User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  isApproved            Boolean        @default(false)
+  approvalStatus        ApprovalStatus @default(PENDING)
+  bio                   String
+  topics                String[]       @default([])
+  languages             String[]       @default(["English", "Hindi"])
+  isOnline              Boolean        @default(false)
+  isAcceptingCalls      Boolean        @default(true)
+  maxCallDurationMins   Int            @default(30)
+  totalSessions         Int            @default(0)
+  ratingSum             Float          @default(0)
+  ratingCount           Int            @default(0)
+  guidelinesAcceptedAt  DateTime?
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+
+  matchedRequests       MatchRequest[]
+  availabilitySlots     AvailabilitySlot[]
+
+  @@index([isApproved, isOnline, isAcceptingCalls])
+}
+
+model ProfessionalProfile {
+  id                   String             @id @default(uuid())
+  userId               String             @unique
+  user                 User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  isVerified           Boolean            @default(false)
+  verificationStatus   VerificationStatus @default(PENDING)
+  title                String             @default("Clinical Psychologist")
+  professionalBio      String
+  specializations      String[]           @default([])
+  languages            String[]           @default(["English", "Hindi"])
+  licenseNumber        String?
+  councilName          String?
+  experienceYears      Int                @default(1)
+  consultationFee      Float              @default(1200.0)
+  currency             String             @default("INR")
+  sessionDurationMins  Int                @default(45)
+  ratingSum            Float              @default(0)
+  ratingCount          Int                @default(0)
+  totalConsultations   Int                @default(0)
+  isAcceptingBookings  Boolean            @default(true)
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+
+  credentials          ProfessionalCredential[]
+  availabilitySlots    AvailabilitySlot[]
+  bookings             Booking[]
+  payoutRecords        PayoutRecord[]
+
+  @@index([isVerified, isAcceptingBookings])
+}
+
+model ProfessionalCredential {
+  id                    String             @id @default(uuid())
+  professionalProfileId String
+  professionalProfile   ProfessionalProfile @relation(fields: [professionalProfileId], references: [id], onDelete: Cascade)
+  documentType          String
+  documentName          String
+  fileUrl               String
+  status                VerificationStatus @default(PENDING)
+  rejectionReason       String?
+  verifiedAt            DateTime?
+  createdAt             DateTime           @default(now())
+
+  @@index([professionalProfileId])
+}
+
+model AvailabilitySlot {
+  id                    String               @id @default(uuid())
+  professionalProfileId String?
+  professionalProfile   ProfessionalProfile? @relation(fields: [professionalProfileId], references: [id], onDelete: Cascade)
+  listenerProfileId     String?
+  listenerProfile       ListenerProfile?     @relation(fields: [listenerProfileId], references: [id], onDelete: Cascade)
+  dayOfWeek             Int?                 // 0 = Sunday, 1 = Monday, etc.
+  startTime             String               // HH:mm e.g. "14:00"
+  endTime               String               // HH:mm e.g. "15:00"
+  isRecurring           Boolean              @default(true)
+  specificDate          DateTime?
+  isBooked              Boolean              @default(false)
+  createdAt             DateTime             @default(now())
+
+  @@index([professionalProfileId, isBooked])
+  @@index([listenerProfileId])
+}
+
+model SupportCategory {
+  id           String       @id @default(uuid())
+  slug         String       @unique
+  name         String
+  description  String
+  iconName     String       @default("Heart")
+  categoryType CategoryType @default(PEER)
+  isActive     Boolean      @default(true)
+  sortOrder    Int          @default(0)
+
+  matchRequests MatchRequest[]
+  bookings      Booking[]
+  callSessions  CallSession[]
+}
+
+model MatchRequest {
+  id                String             @id @default(uuid())
+  memberId          String
+  member            User               @relation("MemberMatchRequests", fields: [memberId], references: [id], onDelete: Cascade)
+  categoryId        String
+  category          SupportCategory    @relation(fields: [categoryId], references: [id])
+  preferredLanguage String             @default("English")
+  status            MatchRequestStatus @default(WAITING)
+  matchedListenerId String?
+  matchedListener   ListenerProfile?   @relation(fields: [matchedListenerId], references: [id])
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  @@index([status, categoryId])
+}
+
+model Booking {
+  id                    String              @id @default(uuid())
+  bookingNumber         String              @unique
+  memberId              String
+  member                User                @relation("MemberBookings", fields: [memberId], references: [id], onDelete: Cascade)
+  professionalProfileId String
+  professionalProfile   ProfessionalProfile @relation(fields: [professionalProfileId], references: [id], onDelete: Cascade)
+  categoryId            String
+  category              SupportCategory     @relation(fields: [categoryId], references: [id])
+  scheduledAt           DateTime
+  durationMins          Int                 @default(45)
+  price                 Float
+  currency              String              @default("INR")
+  status                BookingStatus       @default(PENDING)
+  notes                 String?
+  slotId                String?
+  paymentId             String?
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+
+  callSession           CallSession?
+  payment               Payment?
+
+  @@index([memberId])
+  @@index([professionalProfileId, scheduledAt])
+  @@index([status])
+}
+
+model CallSession {
+  id              String        @id @default(uuid())
+  sessionNumber   String        @unique
+  sessionType     SessionType   @default(PEER_SUPPORT)
+  status          SessionStatus @default(REQUESTED)
+  memberId        String
+  member          User          @relation("MemberCallSessions", fields: [memberId], references: [id], onDelete: Cascade)
+  hostId          String
+  host            User          @relation("HostCallSessions", fields: [hostId], references: [id], onDelete: Cascade)
+  categoryId      String?
+  category        SupportCategory? @relation(fields: [categoryId], references: [id])
+  bookingId       String?       @unique
+  booking         Booking?      @relation(fields: [bookingId], references: [id])
+  startedAt       DateTime?
+  endedAt         DateTime?
+  durationSeconds     Int           @default(0)
+  callRoomToken       String?
+  notes               String?
+  revealConsentMember Boolean       @default(false)
+  revealConsentHost   Boolean       @default(false)
+  qualityStats        Json?
+  createdAt           DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  participants    SessionParticipant[]
+  feedbacks       SessionFeedback[]
+  userReports     UserReport[]
+  safetyCases     SafetyCase[]
+
+  @@index([memberId])
+  @@index([hostId])
+  @@index([status])
+}
+
+model SessionParticipant {
+  id                String      @id @default(uuid())
+  callSessionId     String
+  callSession       CallSession @relation(fields: [callSessionId], references: [id], onDelete: Cascade)
+  userId            String
+  user              User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role              Role        @default(MEMBER)
+  joinedAt          DateTime    @default(now())
+  leftAt            DateTime?
+  deviceAudioStatus String?
+
+  @@index([callSessionId])
+}
+
+model SessionFeedback {
+  id                 String      @id @default(uuid())
+  callSessionId      String
+  callSession        CallSession @relation(fields: [callSessionId], references: [id], onDelete: Cascade)
+  authorId           String
+  author             User        @relation("GivenFeedbacks", fields: [authorId], references: [id], onDelete: Cascade)
+  targetUserId       String
+  targetUser         User        @relation("ReceivedFeedbacks", fields: [targetUserId], references: [id], onDelete: Cascade)
+  rating             Int         // 1 to 5
+  tags               String[]    @default([])
+  reviewText         String?
+  isPrivateFeedback  Boolean     @default(false)
+  reportedConcern    Boolean     @default(false)
+  createdAt          DateTime    @default(now())
+
+  @@index([targetUserId])
+  @@index([callSessionId])
+}
+
+model BlockedUser {
+  id        String   @id @default(uuid())
+  blockerId String
+  blocker   User     @relation("Blocker", fields: [blockerId], references: [id], onDelete: Cascade)
+  blockedId String
+  blocked   User     @relation("Blocked", fields: [blockedId], references: [id], onDelete: Cascade)
+  reason    String?
+  createdAt DateTime @default(now())
+
+  @@unique([blockerId, blockedId])
+}
+
+model UserReport {
+  id                String         @id @default(uuid())
+  reporterId        String
+  reporter          User           @relation("Reporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  reportedUserId    String
+  reportedUser      User           @relation("ReportedUser", fields: [reportedUserId], references: [id], onDelete: Cascade)
+  callSessionId     String?
+  callSession       CallSession?   @relation(fields: [callSessionId], references: [id])
+  category          ReportCategory
+  description       String
+  status            ReportStatus   @default(OPEN)
+  resolutionNotes   String?
+  resolvedAt        DateTime?
+  resolvedByAdminId String?
+  resolvedByAdmin   User?          @relation("AdminResolvedReports", fields: [resolvedByAdminId], references: [id])
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  safetyCases       SafetyCase[]
+
+  @@index([status])
+  @@index([reportedUserId])
+}
+
+model SafetyCase {
+  id                String     @id @default(uuid())
+  caseNumber        String     @unique
+  userReportId      String?
+  userReport        UserReport? @relation(fields: [userReportId], references: [id])
+  callSessionId     String?
+  callSession       CallSession? @relation(fields: [callSessionId], references: [id])
+  affectedUserId    String
+  affectedUser      User       @relation("AffectedCases", fields: [affectedUserId], references: [id], onDelete: Cascade)
+  reportedUserId    String?
+  reportedUser      User?      @relation("ReportedCases", fields: [reportedUserId], references: [id])
+  severity          Severity   @default(MEDIUM)
+  status            CaseStatus @default(OPEN)
+  internalNotes     String?
+  actionTaken       String?
+  closedAt          DateTime?
+  handledByAdminId  String?
+  handledByAdmin    User?      @relation("AdminHandledCases", fields: [handledByAdminId], references: [id])
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+
+  @@index([status, severity])
+}
+
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  message   String
+  type      NotificationType @default(SYSTEM)
+  data      String?          // JSON metadata string
+  isRead    Boolean          @default(false)
+  createdAt DateTime         @default(now())
+
+  @@index([userId, isRead])
+}
+
+model Payment {
+  id                String          @id @default(uuid())
+  paymentNumber     String          @unique
+  userId            String
+  user              User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bookingId         String?         @unique
+  booking           Booking?        @relation(fields: [bookingId], references: [id])
+  amount            Float
+  currency          String          @default("INR")
+  status            PaymentStatus   @default(PENDING)
+  provider          PaymentProvider @default(RAZORPAY)
+  providerOrderId   String?
+  providerPaymentId String?
+  providerSignature String?
+  idempotencyKey    String?         @unique
+  receiptUrl        String?
+  metadata          String?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  refunds           Refund[]
+
+  @@index([userId])
+  @@index([status])
+}
+
+model Refund {
+  id               String       @id @default(uuid())
+  paymentId        String
+  payment          Payment      @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  amount           Float
+  currency         String       @default("INR")
+  reason           String
+  status           RefundStatus @default(REQUESTED)
+  providerRefundId String?
+  processedAt      DateTime?
+  createdAt        DateTime     @default(now())
+
+  @@index([paymentId])
+}
+
+model PayoutRecord {
+  id                    String              @id @default(uuid())
+  professionalProfileId String
+  professionalProfile   ProfessionalProfile @relation(fields: [professionalProfileId], references: [id], onDelete: Cascade)
+  amount                Float
+  currency              String              @default("INR")
+  platformFee           Float               @default(0.15)
+  netAmount             Float
+  status                PayoutStatus        @default(PENDING)
+  payoutMethod          String              @default("BANK_TRANSFER")
+  referenceId           String?
+  periodStart           DateTime
+  periodEnd             DateTime
+  createdAt             DateTime            @default(now())
+
+  @@index([professionalProfileId])
+}
+
+model ConsentRecord {
+  id          String   @id @default(uuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  consentType String
+  version     String   @default("1.0")
+  ipAddress   String?
+  userAgent   String?
+  consentedAt DateTime @default(now())
+
+  @@index([userId, consentType])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  adminId    String?
+  admin      User?    @relation("AdminAuditLogs", fields: [adminId], references: [id])
+  action     String
+  targetType String
+  targetId   String?
+  ipAddress  String?
+  details    String?  // JSON string
+  createdAt  DateTime @default(now())
+
+  @@index([action])
+  @@index([adminId])
+  @@index([createdAt])
+}
+
+model PlatformSetting {
+  id          String   @id @default(uuid())
+  key         String   @unique
+  value       String
+  description String?
+  updatedAt   DateTime @updatedAt
+}
+
+model SupportResource {
+  id              String   @id @default(uuid())
+  title           String
+  region          String   @default("India")
+  organization    String
+  helplineNumber  String
+  websiteUrl      String?
+  description     String
+  isCrisisService Boolean  @default(true)
+  operatingHours  String   @default("24/7")
+  sortOrder       Int      @default(0)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+
+  @@index([region, isCrisisService])
+}

@@ -1,0 +1,630 @@
+import request from 'supertest';
+import { app } from '../src/index.js';
+
+let memberToken: string;
+let member2Token: string;
+let listenerToken: string;
+let proToken: string;
+let adminToken: string;
+
+async function login(email: string): Promise<string> {
+  const res = await request(app).post('/api/v1/auth/login').send({ email, password: 'Password@123' });
+  if (res.status !== 200) throw new Error(`login failed for ${email}: ${JSON.stringify(res.body)}`);
+  return res.body.data.token as string;
+}
+
+beforeAll(async () => {
+  memberToken = await login('member@voxa.life');
+  member2Token = await login('riya@voxa.life');
+  listenerToken = await login('listener.tanvi@voxa.life');
+  proToken = await login('therapist.ananya@voxa.life');
+  adminToken = await login('admin@voxa.life');
+});
+
+describe('Authentication', () => {
+  it('registers a valid member account', async () => {
+    const res = await request(app).post('/api/v1/auth/register').send({
+      email: `test.member.${Date.now()}@example.com`,
+      password: 'TestPass@123',
+      displayName: 'Test Member',
+      role: 'MEMBER',
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.data.token).toBeTruthy();
+    expect(res.body.data.user.role).toBe('MEMBER');
+  });
+
+  it('rejects registration with a short password', async () => {
+    const res = await request(app).post('/api/v1/auth/register').send({
+      email: `short.${Date.now()}@example.com`,
+      password: 'short',
+      displayName: 'Shorty',
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it('rejects duplicate email registration', async () => {
+    const res = await request(app).post('/api/v1/auth/register').send({
+      email: 'member@voxa.life',
+      password: 'Password@123',
+      displayName: 'Duplicate',
+    });
+    expect(res.status).toBe(409);
+  });
+
+  it('never allows self-assigning the ADMIN role', async () => {
+    const res = await request(app).post('/api/v1/auth/register').send({
+      email: `evil.${Date.now()}@example.com`,
+      password: 'Password@123',
+      displayName: 'Evil',
+      role: 'ADMIN',
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it('logs in with valid credentials and rejects invalid ones', async () => {
+    const ok = await request(app).post('/api/v1/auth/login').send({ email: 'member@voxa.life', password: 'Password@123' });
+    expect(ok.status).toBe(200);
+    const bad = await request(app).post('/api/v1/auth/login').send({ email: 'member@voxa.life', password: 'wrong-password' });
+    expect(bad.status).toBe(401);
+  });
+
+  it('blocks unauthenticated API access', async () => {
+    const res = await request(app).get('/api/v1/users/me');
+    expect(res.status).toBe(401);
+  });
+
+  it('rejects tampered tokens', async () => {
+    const res = await request(app).get('/api/v1/users/me').set('Authorization', 'Bearer not-a-real-token');
+    expect(res.status).toBe(401);
+  });
+});
+
+describe('Authorization (role-based access)', () => {
+  it('members cannot access admin endpoints', async () => {
+    const res = await request(app).get('/api/v1/admin/overview').set('Authorization', `Bearer ${memberToken}`);
+    expect(res.status).toBe(403);
+  });
+
+  it('listeners cannot access admin endpoints', async () => {
+    const res = await request(app).get('/api/v1/admin/users').set('Authorization', `Bearer ${listenerToken}`);
+    expect(res.status).toBe(403);
+  });
+
+  it('professionals cannot resolve reports', async () => {
+    const res = await request(app).get('/api/v1/admin/reports').set('Authorization', `Bearer ${proToken}`);
+    expect(res.status).toBe(403);
+  });
+
+  it('admins can access admin endpoints', async () => {
+    const res = await request(app).get('/api/v1/admin/overview').set('Authorization', `Bearer ${adminToken}`);
+    expect(res.status).toBe(200);
+    expect(res.body.data.users.total).toBeGreaterThan(0);
+  });
+
+  it('members cannot read other members\' bookings by id', async () => {
+    // member2 creates a booking we can reference
+    const pros = await request(app).get('/api/v1/professionals').set('Authorization', `Bearer ${member2Token}`);
+    const pro = pros.body.data.items[0];
+    const future = new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString();
+    const created = await request(app).post('/api/v1/bookings')
+      .set('Authorization', `Bearer ${member2Token}`)
+      .send({ professionalProfileId: pro.id, scheduledAt: future });
+
+    expect([201, 409]).toContain(created.status); // 409 if a conflicting seed booking exists
+    if (created.status !== 201) return;
+
+    const peek = await request(app).get(`/api/v1/bookings/${created.body.data.id}`).set('Authorization', `Bearer ${memberToken}`);
+    expect(peek.status).toBe(403);
+  });
+
+  it('members cannot tamper with booking price or status via request payloads', async () => {
+    const pros = await request(app).get('/api/v1/professionals').set('Authorization', `Bearer ${memberToken}`);
+    const pro = pros.body.data.items[0];
+    const future = new Date(Date.now() + 8 * 24 * 3600 * 1000).toISOString();
+    const created = await request(app).post('/api/v1/bookings')
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({ professionalProfileId: pro.id, scheduledAt: future, price: 1 });
+
+    if (created.status === 201) {
+      // server-side price must equal the professional's fee, not the client-supplied value
+      const detail = await request(app).get(`/api/v1/bookings/${created.body.data.id}`).set('Authorization', `Bearer ${memberToken}`);
+      expect(detail.body.data.price).toBe(pro.price);
+    }
+  });
+});
+
+describe('Matching and sessions', () => {
+  it('requests a match and returns MATCHED or WAITING with a valid structure', async () => {
+    const cats = await request(app).get('/api/v1/categories');
+    const category = cats.body.data.find((c: { slug: string }) => c.slug === 'someone-to-listen');
+
+    const res = await request(app).post('/api/v1/matching/request')
+      .set('Authorization', `Bearer ${member2Token}`)
+      .send({ categoryId: category.id, preferredLanguage: 'English' });
+
+    expect(res.status).toBeLessThan(300);
+    expect(['MATCHED', 'WAITING']).toContain(res.body.data.status);
+  });
+
+  it('prevents duplicate open call requests to the same host', async () => {
+    const listeners = await request(app).get('/api/v1/listeners?isOnline=true');
+    const listener = listeners.body.data.items[0];
+    if (!listener) return;
+
+    const first = await request(app).post('/api/v1/calls/initiate')
+      .set('Authorization', `Bearer ${member2Token}`)
+      .send({ hostId: listener.userId, sessionType: 'PEER_SUPPORT' });
+
+    if (first.status === 201) {
+      const second = await request(app).post('/api/v1/calls/initiate')
+        .set('Authorization', `Bearer ${member2Token}`)
+        .send({ hostId: listener.userId, sessionType: 'PEER_SUPPORT' });
+      expect(second.status).toBe(409);
+      // cleanup: end the first call
+      await request(app).post(`/api/v1/calls/${first.body.data.id}/end`)
+        .set('Authorization', `Bearer ${listenerToken}`)
+        .send();
+    }
+  });
+
+  it('unauthorized users cannot join a session they are not part of', async () => {
+    const history = await request(app).get('/api/v1/calls/user/history').set('Authorization', `Bearer ${member2Token}`);
+    const session = history.body.data.items?.[0];
+    if (!session) return;
+
+    const outsider = await request(app).post('/api/v1/auth/register').send({
+      email: `outsider.${Date.now()}@example.com`,
+      password: 'Password@123',
+      displayName: 'Outsider',
+    });
+
+    const res = await request(app).put(`/api/v1/calls/${session.id}/status`)
+      .set('Authorization', `Bearer ${outsider.body.data.token}`)
+      .send({ status: 'ACTIVE' });
+    expect([403, 404]).toContain(res.status);
+  });
+
+  it('handles no-availability matching gracefully', async () => {
+    const cats = await request(app).get('/api/v1/categories');
+    const category = cats.body.data[0];
+
+    const res = await request(app).post('/api/v1/matching/request')
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({ categoryId: category.id, preferredLanguage: 'Klingon' }); // no listener speaks it
+    expect(res.status).toBeLessThan(300);
+    // Either queued (WAITING) or matched with an available listener
+    expect(['MATCHED', 'WAITING']).toContain(res.body.data.status);
+  });
+});
+
+describe('Payments', () => {
+  it('rejects invalid webhook signatures', async () => {
+    const res = await request(app)
+      .post('/api/v1/payments/webhook/razorpay')
+      .set('x-razorpay-signature', 'invalid-signature')
+      .send({ event: 'payment.captured', payload: { payment: { entity: { id: 'pay_x', order_id: 'order_x' } } } });
+    expect(res.status).toBe(401);
+  });
+
+  it('demo-confirm requires ownership of the payment', async () => {
+    // create a booking + payment as member2, try to confirm as member
+    const pros = await request(app).get('/api/v1/professionals').set('Authorization', `Bearer ${member2Token}`);
+    const pro = pros.body.data.items[0];
+    const future = new Date(Date.now() + 9 * 24 * 3600 * 1000).toISOString();
+    const booking = await request(app).post('/api/v1/bookings')
+      .set('Authorization', `Bearer ${member2Token}`)
+      .send({ professionalProfileId: pro.id, scheduledAt: future });
+    if (booking.status !== 201) return;
+
+    const intent = await request(app).post('/api/v1/payments/create-intent')
+      .set('Authorization', `Bearer ${member2Token}`)
+      .send({ bookingId: booking.body.data.id });
+
+    const foreign = await request(app).post('/api/v1/payments/demo-confirm')
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({ paymentId: intent.body.data.paymentId });
+    expect(foreign.status).toBe(403);
+  });
+
+  it('marks paid bookings confirmed only after provider confirmation (demo path)', async () => {
+    const pros = await request(app).get('/api/v1/professionals').set('Authorization', `Bearer ${member2Token}`);
+    const pro = pros.body.data.items[0];
+    const future = new Date(Date.now() + 10 * 24 * 3600 * 1000).toISOString();
+    const booking = await request(app).post('/api/v1/bookings')
+      .set('Authorization', `Bearer ${member2Token}`)
+      .send({ professionalProfileId: pro.id, scheduledAt: future });
+    if (booking.status !== 201) return;
+
+    expect(booking.body.data.status).toBe('PENDING');
+
+    const intent = await request(app).post('/api/v1/payments/create-intent')
+      .set('Authorization', `Bearer ${member2Token}`)
+      .send({ bookingId: booking.body.data.id });
+    expect(intent.status).toBe(201);
+    expect(intent.body.data.isDemo).toBe(true);
+
+    const confirm = await request(app).post('/api/v1/payments/demo-confirm')
+      .set('Authorization', `Bearer ${member2Token}`)
+      .send({ paymentId: intent.body.data.paymentId });
+    expect(confirm.status).toBe(200);
+    expect(confirm.body.data.isDemo).toBe(true);
+
+    const detail = await request(app).get(`/api/v1/bookings/${booking.body.data.id}`).set('Authorization', `Bearer ${member2Token}`);
+    expect(detail.body.data.status).toBe('CONFIRMED');
+  });
+
+  it('idempotently handles duplicate demo confirmations', async () => {
+    const pros = await request(app).get('/api/v1/professionals').set('Authorization', `Bearer ${member2Token}`);
+    const pro = pros.body.data.items[0];
+    const future = new Date(Date.now() + 11 * 24 * 3600 * 1000).toISOString();
+    const booking = await request(app).post('/api/v1/bookings')
+      .set('Authorization', `Bearer ${member2Token}`)
+      .send({ professionalProfileId: pro.id, scheduledAt: future });
+    if (booking.status !== 201) return;
+
+    const intent = await request(app).post('/api/v1/payments/create-intent')
+      .set('Authorization', `Bearer ${member2Token}`)
+      .send({ bookingId: booking.body.data.id });
+
+    const first = await request(app).post('/api/v1/payments/demo-confirm')
+      .set('Authorization', `Bearer ${member2Token}`)
+      .send({ paymentId: intent.body.data.paymentId });
+    const second = await request(app).post('/api/v1/payments/demo-confirm')
+      .set('Authorization', `Bearer ${member2Token}`)
+      .send({ paymentId: intent.body.data.paymentId });
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200); // idempotent success, not an error
+  });
+});
+
+describe('Safety: reporting and blocking', () => {
+  it('files a report and blocks a user', async () => {
+    const listeners = await request(app).get('/api/v1/listeners');
+    const target = listeners.body.data.items[0];
+
+    const report = await request(app).post('/api/v1/reports')
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({
+        reportedUserId: target.userId,
+        category: 'INAPPROPRIATE_BEHAVIOR',
+        description: 'Test report: the conversation felt inappropriate and I want it reviewed.',
+      });
+    expect(report.status).toBe(201);
+
+    const block = await request(app).post('/api/v1/reports/blocks')
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({ userId: target.userId });
+    expect(block.status).toBe(201);
+
+    // blocked users cannot call each other
+    const callAttempt = await request(app).post('/api/v1/calls/initiate')
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({ hostId: target.userId, sessionType: 'PEER_SUPPORT' });
+    expect(callAttempt.status).toBe(403);
+
+    // unblock restores the ability
+    await request(app).delete(`/api/v1/reports/blocks/${target.userId}`).set('Authorization', `Bearer ${memberToken}`);
+    const callAgain = await request(app).post('/api/v1/calls/initiate')
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({ hostId: target.userId, sessionType: 'PEER_SUPPORT' });
+    if (callAgain.status === 201) {
+      await request(app).post(`/api/v1/calls/${callAgain.body.data.id}/end`).set('Authorization', `Bearer ${listenerToken}`).send();
+    }
+  });
+
+  it('safety-concern reports escalate into a tracked safety case', async () => {
+    const listeners = await request(app).get('/api/v1/listeners');
+    const target = listeners.body.data.items[0];
+
+    const report = await request(app).post('/api/v1/reports')
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({
+        reportedUserId: target.userId,
+        category: 'SAFETY_CONCERN',
+        description: 'Test escalation: someone may be at risk and needs urgent review.',
+      });
+    expect(report.status).toBe(201);
+
+    const adminCases = await request(app).get('/api/v1/admin/safety-cases').set('Authorization', `Bearer ${adminToken}`);
+    expect(adminCases.body.data.items.length).toBeGreaterThan(0);
+  });
+
+  it('prevents filing reports against yourself', async () => {
+    const me = await request(app).get('/api/v1/users/me').set('Authorization', `Bearer ${memberToken}`);
+    const res = await request(app).post('/api/v1/reports')
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({
+        reportedUserId: me.body.data.user.id,
+        category: 'OTHER',
+        description: 'Self report that should be rejected by the server.',
+      });
+    expect(res.status).toBe(400);
+  });
+});
+
+describe('Admin operations are audited', () => {
+  it('records audit entries for privileged actions', async () => {
+    const users = await request(app).get('/api/v1/admin/users').set('Authorization', `Bearer ${adminToken}`);
+    const someUser = users.body.data.items.find((u: { role: string }) => u.role === 'MEMBER');
+
+    await request(app).put(`/api/v1/admin/users/${someUser.id}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ isActive: true });
+
+    const logs = await request(app).get('/api/v1/admin/audit-logs').set('Authorization', `Bearer ${adminToken}`);
+    expect(logs.status).toBe(200);
+    const actions = logs.body.data.items.map((l: { action: string }) => l.action);
+    expect(actions).toContain('USER_ACTIVATE');
+  });
+});
+
+describe('Unique VOXA IDs and direct contact calling', () => {
+  it('assigns unique voxaId, allows lookup, mutual connection, and direct calling between two members', async () => {
+    const me1 = await request(app).get('/api/v1/users/me').set('Authorization', `Bearer ${memberToken}`);
+    const me2 = await request(app).get('/api/v1/users/me').set('Authorization', `Bearer ${member2Token}`);
+
+    expect(me1.status).toBe(200);
+    expect(me2.status).toBe(200);
+    const id1 = me1.body.data.user.voxaId as string;
+    const id2 = me2.body.data.user.voxaId as string;
+    expect(id1).toMatch(/^VOX-[A-Z0-9]{6}$/);
+    expect(id2).toMatch(/^VOX-[A-Z0-9]{6}$/);
+    expect(id1).not.toBe(id2);
+
+    // Lookup by VOXA ID (supports lowercase / without prefix too)
+    const found = await request(app)
+      .get(`/api/v1/users/lookup?voxaId=${id2.replace('VOX-', '').toLowerCase()}`)
+      .set('Authorization', `Bearer ${memberToken}`);
+    expect(found.status).toBe(200);
+    expect(found.body.data.user.id).toBe(me2.body.data.user.id);
+    expect(found.body.data.user.connectionStatus).toBe('NONE');
+
+    // Member 1 sends a contact request to Member 2
+    const sent = await request(app)
+      .post('/api/v1/users/connections')
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({ voxaId: id2 });
+    expect(sent.status).toBe(201);
+    const connectionId = sent.body.data.connection.id as string;
+
+    // Member 2 accepts the contact request
+    const accepted = await request(app)
+      .put(`/api/v1/users/connections/${connectionId}`)
+      .set('Authorization', `Bearer ${member2Token}`)
+      .send({ action: 'ACCEPT' });
+    expect(accepted.status).toBe(200);
+    expect(accepted.body.data.connection.status).toBe('ACCEPTED');
+
+    // Both appear in each other's contacts
+    const list1 = await request(app).get('/api/v1/users/connections').set('Authorization', `Bearer ${memberToken}`);
+    expect(list1.body.data.contacts.some((c: { user: { id: string } }) => c.user.id === me2.body.data.user.id)).toBe(true);
+
+    // Member 1 initiates a direct voice call to Member 2
+    const callRes = await request(app)
+      .post('/api/v1/calls/initiate')
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({ hostId: me2.body.data.user.id, sessionType: 'COMMUNITY_VOICE' });
+    expect(callRes.status).toBe(201);
+
+    // Cleanup call session
+    await request(app)
+      .post(`/api/v1/calls/${callRes.body.data.id}/end`)
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send();
+  });
+});
+
+describe('Random anonymous peer matching', () => {
+  it('pairs two waiting members anonymously with peerSummary and redacts real identity', async () => {
+    const u1 = await request(app).post('/api/v1/auth/register').send({
+      email: `rnd1.${Date.now()}@example.com`,
+      password: 'Password@123',
+      displayName: 'Real Name One',
+      role: 'MEMBER',
+    });
+    const u2 = await request(app).post('/api/v1/auth/register').send({
+      email: `rnd2.${Date.now()}@example.com`,
+      password: 'Password@123',
+      displayName: 'Real Name Two',
+      role: 'MEMBER',
+    });
+    const tok1 = u1.body.data.token as string;
+    const tok2 = u2.body.data.token as string;
+
+    // User 1 updates interests ("what they like") and enters random queue
+    await request(app)
+      .put('/api/v1/users/me')
+      .set('Authorization', `Bearer ${tok1}`)
+      .send({ preferredTopics: ['Music', 'Late-night Thoughts'], anonymousName: 'QuietRiver11' });
+
+    const req1 = await request(app)
+      .post('/api/v1/matching/request')
+      .set('Authorization', `Bearer ${tok1}`)
+      .send({ mode: 'RANDOM_PEER', preferredLanguage: 'English' });
+    expect(req1.status).toBe(200);
+    expect(req1.body.data.status).toBe('WAITING');
+
+    // User 2 enters random queue and pairs immediately with User 1
+    const req2 = await request(app)
+      .post('/api/v1/matching/request')
+      .set('Authorization', `Bearer ${tok2}`)
+      .send({ mode: 'RANDOM_PEER', preferredLanguage: 'English' });
+    expect(req2.status).toBe(201);
+    expect(req2.body.data.status).toBe('MATCHED');
+    expect(req2.body.data.isRandomMatch).toBe(true);
+
+    const summary = req2.body.data.peerSummary;
+    expect(summary.alias).toBe('QuietRiver11');
+    expect(summary.likes).toContain('Music');
+    expect(typeof summary.experienceLabel).toBe('string');
+    expect(Array.isArray(summary.topTags)).toBe(true);
+    // Must never leak email or real displayName
+    expect(JSON.stringify(req2.body.data)).not.toContain('Real Name One');
+    expect(JSON.stringify(req2.body.data)).not.toContain('rnd1.');
+
+    const sessionId = req2.body.data.callSession.id as string;
+
+    // Rate User 1 as "Good listener" and end the session
+    await request(app)
+      .post(`/api/v1/calls/${sessionId}/end`)
+      .set('Authorization', `Bearer ${tok2}`)
+      .send();
+
+    const fb = await request(app)
+      .post('/api/v1/feedback')
+      .set('Authorization', `Bearer ${tok2}`)
+      .send({
+        callSessionId: sessionId,
+        targetUserId: u1.body.data.user.id,
+        rating: 5,
+        tags: ['Good listener', 'Felt heard'],
+      });
+    expect(fb.status).toBe(201);
+
+    // Next random match shows updated rating and "Good listener" tag
+    await request(app)
+      .post('/api/v1/matching/request')
+      .set('Authorization', `Bearer ${tok1}`)
+      .send({ mode: 'RANDOM_PEER', preferredLanguage: 'English' });
+
+    const req3 = await request(app)
+      .post('/api/v1/matching/request')
+      .set('Authorization', `Bearer ${tok2}`)
+      .send({ mode: 'RANDOM_PEER', preferredLanguage: 'English' });
+    expect(req3.status).toBe(201);
+    expect(req3.body.data.peerSummary.topTags).toContain('Good listener');
+    expect(req3.body.data.peerSummary.averageRating).toBeGreaterThan(0);
+
+    await request(app)
+      .post(`/api/v1/calls/${req3.body.data.callSession.id}/end`)
+      .set('Authorization', `Bearer ${tok2}`)
+      .send();
+  });
+
+  it('supports pool stats, shared-interest icebreakers, and mutual stay-connected reveal', async () => {
+    const stats = await request(app).get('/api/v1/matching/pool-stats').set('Authorization', `Bearer ${memberToken}`);
+    expect(stats.status).toBe(200);
+    expect(typeof stats.body.data.onlineUsers).toBe('number');
+    expect(typeof stats.body.data.waitingInQueue).toBe('number');
+
+    const a = await request(app).post('/api/v1/auth/register').send({
+      email: `stayA.${Date.now()}@example.com`,
+      password: 'Password@123',
+      displayName: 'Stay A',
+      role: 'MEMBER',
+    });
+    const b = await request(app).post('/api/v1/auth/register').send({
+      email: `stayB.${Date.now()}@example.com`,
+      password: 'Password@123',
+      displayName: 'Stay B',
+      role: 'MEMBER',
+    });
+    const tA = a.body.data.token as string;
+    const tB = b.body.data.token as string;
+
+    await request(app).put('/api/v1/users/me').set('Authorization', `Bearer ${tA}`).send({ preferredTopics: ['Poetry'] });
+    await request(app).put('/api/v1/users/me').set('Authorization', `Bearer ${tB}`).send({ preferredTopics: ['Poetry'] });
+
+    await request(app).post('/api/v1/matching/request').set('Authorization', `Bearer ${tA}`).send({ mode: 'RANDOM_PEER' });
+    const match = await request(app).post('/api/v1/matching/request').set('Authorization', `Bearer ${tB}`).send({ mode: 'RANDOM_PEER' });
+    expect(match.status).toBe(201);
+    expect(match.body.data.peerSummary.sharedLikes).toContain('Poetry');
+    expect(match.body.data.peerSummary.icebreaker).toContain('Poetry');
+    expect(match.body.data.peerSummary.badges).toContain('First-Timer');
+
+    const callId = match.body.data.callSession.id as string;
+    await request(app).post(`/api/v1/calls/${callId}/end`).set('Authorization', `Bearer ${tB}`).send();
+
+    // First user opts in -> stays private (WAITING_FOR_PEER)
+    const stay1 = await request(app).post(`/api/v1/calls/${callId}/stay-connected`).set('Authorization', `Bearer ${tA}`);
+    expect(stay1.status).toBe(200);
+    expect(stay1.body.data.status).toBe('WAITING_FOR_PEER');
+    expect(stay1.body.data.peer).toBeUndefined();
+
+    // Second user opts in -> mutual reveal creates contact connection
+    const stay2 = await request(app).post(`/api/v1/calls/${callId}/stay-connected`).set('Authorization', `Bearer ${tB}`);
+    expect(stay2.status).toBe(200);
+    expect(stay2.body.data.status).toBe('CONNECTED');
+    expect(stay2.body.data.peer.displayName).toBe('Stay A');
+  });
+});
+
+describe('Readiness, telemetry, and repeated-report escalation', () => {
+  it('returns readiness status from /ready', async () => {
+    const res = await request(app).get('/ready');
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('ready');
+    expect(res.body.db).toBe('ok');
+  });
+
+  it('persists WebRTC call quality telemetry for participants only', async () => {
+    const u = await request(app).post('/api/v1/auth/register').send({
+      email: `tel.${Date.now()}@example.com`,
+      password: 'Password@123',
+      displayName: 'Telemetry User',
+      role: 'MEMBER',
+    });
+    const tok = u.body.data.token as string;
+    const listeners = await request(app).get('/api/v1/listeners');
+    const target = listeners.body.data.items[0];
+
+    const c = await request(app)
+      .post('/api/v1/calls/initiate')
+      .set('Authorization', `Bearer ${tok}`)
+      .send({ hostId: target.userId, sessionType: 'PEER_SUPPORT' });
+    const callId = c.body.data.id as string;
+
+    const ok = await request(app)
+      .post(`/api/v1/calls/${callId}/telemetry`)
+      .set('Authorization', `Bearer ${tok}`)
+      .send({ rttMs: 32, jitterMs: 4, packetLossPct: 0.2, candidateType: 'host', rating: 'good' });
+    expect(ok.status).toBe(200);
+
+    const forbidden = await request(app)
+      .post(`/api/v1/calls/${callId}/telemetry`)
+      .set('Authorization', `Bearer ${member2Token}`)
+      .send({ rttMs: 32, rating: 'good' });
+    expect(forbidden.status).toBe(403);
+
+    await request(app).post(`/api/v1/calls/${callId}/end`).set('Authorization', `Bearer ${tok}`).send();
+  });
+
+  it('auto-escalates a user into an open SafetyCase after 3 reports in 24 hours', async () => {
+    const target = await request(app).post('/api/v1/auth/register').send({
+      email: `flagged.${Date.now()}@example.com`,
+      password: 'Password@123',
+      displayName: 'Flagged User',
+      role: 'MEMBER',
+    });
+    const targetId = target.body.data.user.id as string;
+
+    for (let i = 0; i < 3; i++) {
+      const reporter = await request(app).post('/api/v1/auth/register').send({
+        email: `rep${i}.${Date.now()}@example.com`,
+        password: 'Password@123',
+        displayName: `Reporter ${i}`,
+        role: 'MEMBER',
+      });
+      const r = await request(app)
+        .post('/api/v1/reports')
+        .set('Authorization', `Bearer ${reporter.body.data.token}`)
+        .send({
+          reportedUserId: targetId,
+          category: 'HARASSMENT',
+          description: `Repeated harassment report #${i + 1} for safety escalation verification.`,
+        });
+      expect(r.status).toBe(201);
+    }
+
+    const cases = await request(app)
+      .get('/api/v1/admin/safety-cases')
+      .set('Authorization', `Bearer ${adminToken}`);
+    const match = cases.body.data.items.find(
+      (sc: { reportedUserId?: string; severity?: string }) => sc.reportedUserId === targetId
+    );
+    expect(match).toBeTruthy();
+    expect(match.severity).toBe('HIGH');
+  });
+});

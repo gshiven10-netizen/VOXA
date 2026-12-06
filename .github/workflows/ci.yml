@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: shivengupta
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: voxa_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npx --workspace=server prisma generate
+
+      - name: Run server test suite (API + Socket.IO signaling)
+        env:
+          DATABASE_URL: postgresql://shivengupta:password@localhost:5432/voxa_test?schema=public
+          PGPASSWORD: password
+        run: npm test
+
+      - name: Build server and client
+        run: npm run build
