@@ -1,15 +1,12 @@
 import { Router } from 'express';
-import { prisma } from '../db.js';
+import { ensureDefaultCategories } from '../utils/bootstrapDefaults.js';
 
 const router = Router();
 
 // GET /api/v1/categories
 router.get('/', async (_req, res, next) => {
   try {
-    const categories = await prisma.supportCategory.findMany({
-      where: { isActive: true },
-      orderBy: { sortOrder: 'asc' },
-    });
+    const categories = await ensureDefaultCategories();
 
     res.json({
       success: true,

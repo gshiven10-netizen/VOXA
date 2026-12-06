@@ -7,6 +7,7 @@ import { AppError } from '../middlewares/errorHandler.js';
 import { emitToUser, getOnlineUserCount, isUserOnline } from '../realtime/io.js';
 import { AuthenticatedRequest } from '../types/index.js';
 import { getAnonymousPeerSummary } from '../utils/peerSummary.js';
+import { ensureDefaultCategories } from '../utils/bootstrapDefaults.js';
 
 const router = Router();
 
@@ -51,14 +52,18 @@ router.post('/request', requireAuth, async (req: AuthenticatedRequest, res: Resp
     const data = schema.parse(req.body ?? {});
     const memberId = req.user!.id;
 
-    // Resolve category (fallback to first active category for quick random matching)
+    // Resolve category (fallback to first active category, auto-provisioning defaults on fresh DBs)
     let categoryId = data.categoryId;
     if (!categoryId) {
-      const defaultCat = await prisma.supportCategory.findFirst({
+      let defaultCat = await prisma.supportCategory.findFirst({
         where: { isActive: true },
         orderBy: { sortOrder: 'asc' },
         select: { id: true },
       });
+      if (!defaultCat) {
+        const created = await ensureDefaultCategories();
+        defaultCat = created[0] ? { id: created[0].id } : null;
+      }
       if (!defaultCat) {
         throw new AppError('No support categories available.', 400);
       }

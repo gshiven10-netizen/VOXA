@@ -11,6 +11,7 @@ import { errorHandler, AppError } from './middlewares/errorHandler.js';
 import { getOnlineUserCount, initSocketServer } from './realtime/io.js';
 import { prisma } from './db.js';
 import { backfillMissingVoxaIds } from './utils/voxaId.js';
+import { ensureBootstrapDefaults } from './utils/bootstrapDefaults.js';
 
 import authRoutes from './routes/auth.routes.js';
 import categoryRoutes from './routes/category.routes.js';
@@ -169,6 +170,7 @@ const io = initSocketServer(httpServer);
 
 if (process.env.NODE_ENV !== 'test') {
   void backfillMissingVoxaIds().catch(() => undefined);
+  void ensureBootstrapDefaults().catch(() => undefined);
   httpServer.listen(PORT, () => {
     console.log(`🟢 VOXA server listening on http://localhost:${PORT}`);
     console.log(`   Allowed client origins: ${CLIENT_URLS.join(', ')}`);

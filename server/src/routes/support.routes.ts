@@ -1,5 +1,6 @@
-import { Router, Response } from 'express';
+import { Router } from 'express';
 import { prisma } from '../db.js';
+import { ensureDefaultSupportResources } from '../utils/bootstrapDefaults.js';
 
 const router = Router();
 
@@ -9,6 +10,7 @@ const router = Router();
 router.get('/', async (req, res, next) => {
   try {
     const region = typeof req.query.region === 'string' ? req.query.region : 'India';
+    await ensureDefaultSupportResources();
     const resources = await prisma.supportResource.findMany({
       where: { isActive: true, region },
       orderBy: { sortOrder: 'asc' },
