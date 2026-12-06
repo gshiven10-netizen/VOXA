@@ -23,8 +23,9 @@ export function getSocket(): Socket {
     return socketInstance;
   }
 
+  const socketUrl = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/$/, '') || '/';
   socketToken = token;
-  socketInstance = io('/', {
+  socketInstance = io(socketUrl, {
     auth: { token },
     transports: ['websocket', 'polling'],
     reconnection: true,

@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import express, { Request, Response, NextFunction } from 'express';
 import http from 'http';
+import fs from 'fs';
+import path from 'path';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
@@ -27,13 +29,26 @@ import adminRoutes from './routes/admin.routes.js';
 
 const app = express();
 const PORT = parseInt(process.env.PORT ?? '5001', 10);
-const CLIENT_URLS = process.env.CLIENT_URL?.split(',') ?? ['http://localhost:5173'];
+const CLIENT_URLS = Array.from(
+  new Set([
+    ...(process.env.CLIENT_URL?.split(',').map((s) => s.trim()).filter(Boolean) ?? ['http://localhost:5173']),
+    ...(process.env.RENDER_EXTERNAL_URL ? [process.env.RENDER_EXTERNAL_URL] : []),
+  ])
+);
 
 app.set('trust proxy', 1);
 
 app.use(
   helmet({
     crossOriginResourcePolicy: { policy: 'cross-origin' },
+    contentSecurityPolicy: {
+      directives: {
+        ...helmet.contentSecurityPolicy.getDefaultDirectives(),
+        'style-src': ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+        'font-src': ["'self'", 'https://fonts.gstatic.com', 'data:'],
+        'connect-src': ["'self'", 'ws:', 'wss:', 'https:', 'http:'],
+      },
+    },
   })
 );
 app.use(
@@ -125,9 +140,26 @@ app.use('/api/v1/support-resources', supportRoutes);
 app.use('/api/v1/admin', adminRoutes);
 
 // 404 for unknown API routes
-app.use((_req: Request, res: Response) => {
+app.use('/api', (_req: Request, res: Response) => {
   res.status(404).json({ success: false, error: 'Endpoint not found.' });
 });
+
+// Serve the compiled React SPA when client/dist is present (e.g. unified Render deploy).
+const clientDist =
+  [path.resolve(__dirname, '../../client/dist'), path.resolve(process.cwd(), 'client/dist')].find((dir) =>
+    fs.existsSync(path.join(dir, 'index.html'))
+  ) ?? '';
+const clientIndex = clientDist ? path.join(clientDist, 'index.html') : '';
+if (clientDist && clientIndex) {
+  app.use(express.static(clientDist));
+  app.get('*', (_req: Request, res: Response) => {
+    res.sendFile(clientIndex);
+  });
+} else {
+  app.use((_req: Request, res: Response) => {
+    res.status(404).json({ success: false, error: 'Endpoint not found.' });
+  });
+}
 
 app.use(errorHandler);
 

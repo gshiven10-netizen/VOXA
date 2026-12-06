@@ -31,9 +31,15 @@ interface SocketUserData {
 }
 
 export function initSocketServer(httpServer: HttpServer): Server {
+  const allowedOrigins = Array.from(
+    new Set([
+      ...(process.env.CLIENT_URL?.split(',').map((s) => s.trim()).filter(Boolean) ?? ['http://localhost:5173']),
+      ...(process.env.RENDER_EXTERNAL_URL ? [process.env.RENDER_EXTERNAL_URL] : []),
+    ])
+  );
   io = new Server(httpServer, {
     cors: {
-      origin: process.env.CLIENT_URL?.split(',') ?? ['http://localhost:5173'],
+      origin: allowedOrigins,
       methods: ['GET', 'POST'],
       credentials: true,
     },

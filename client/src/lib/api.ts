@@ -10,6 +10,7 @@ export class ApiError extends Error {
 }
 
 const TOKEN_KEY = 'voxa_token';
+const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/$/, '');
 
 export function getToken(): string | null {
   // Prefer tab-scoped sessionStorage so two tabs logged into different accounts
@@ -47,7 +48,8 @@ export async function api<T = unknown>(path: string, options: ApiOptions = {}): 
 
   let res: Response;
   try {
-    res = await fetch(path, {
+    const url = path.startsWith('http') ? path : `${API_BASE}${path}`;
+    res = await fetch(url, {
       method: options.method ?? 'GET',
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
