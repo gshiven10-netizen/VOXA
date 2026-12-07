@@ -77,16 +77,16 @@ export async function subscribeToWebPush(): Promise<{ permission: NotificationPe
       return { permission, pushSubscribed: false, reason: 'Desktop alerts enabled; server VAPID keys not set.' };
     }
 
-    const reg =
-      (await navigator.serviceWorker.getRegistration()) ||
+    const initialReg =
+      (await navigator.serviceWorker.getRegistration('/')) ||
       (await navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }));
-    await reg.update().catch(() => undefined);
-    await navigator.serviceWorker.ready;
+    await initialReg.update().catch(() => undefined);
+    const activeReg = await navigator.serviceWorker.ready;
 
-    const existing = await reg.pushManager.getSubscription();
+    const existing = await activeReg.pushManager.getSubscription();
     const sub =
       existing ||
-      (await reg.pushManager.subscribe({
+      (await activeReg.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey: urlBase64ToUint8Array(vapid.publicKey).buffer as ArrayBuffer,
       }));
@@ -99,10 +99,17 @@ export async function subscribeToWebPush(): Promise<{ permission: NotificationPe
 
     return { permission, pushSubscribed: true };
   } catch (err) {
+    const raw = err instanceof Error ? err.message : '';
+    const lower = raw.toLowerCase();
+    let friendly = raw || 'Background push registration failed.';
+    if (lower.includes('push service') || lower.includes('registration failed')) {
+      friendly =
+        'Browser push registration failed. Avoid Incognito/Private mode; if using Brave, enable "Use Google services for push messaging" in Privacy settings; on iPhone, add VOXA to Home Screen first.';
+    }
     return {
       permission,
       pushSubscribed: false,
-      reason: err instanceof Error ? err.message : 'Desktop alerts enabled, background push registration failed.',
+      reason: friendly,
     };
   }
 }
