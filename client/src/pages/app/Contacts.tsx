@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Copy, Check, Phone, Search, UserPlus, UserCheck, UserX, Users, Trash2 } from 'lucide-react';
+import { Copy, Check, MessageSquare, Phone, Search, Send, UserPlus, UserCheck, UserX, Users, Trash2, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { socket } from '@/lib/socket';
 import { useAuth } from '@/hooks/useAuth';
@@ -30,6 +30,14 @@ interface ContactEntry {
   user: PeerUser;
 }
 
+interface DirectMessage {
+  id: string;
+  connectionId: string;
+  senderId: string;
+  text: string;
+  createdAt: string;
+}
+
 interface ConnectionsResponse {
   contacts: ContactEntry[];
   incomingRequests: ContactEntry[];
@@ -48,6 +56,22 @@ export default function ContactsPage() {
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [activeChat, setActiveChat] = useState<ContactEntry | null>(null);
+  const [messages, setMessages] = useState<DirectMessage[]>([]);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [sendingMessage, setSendingMessage] = useState(false);
+  const [messageDraft, setMessageDraft] = useState('');
+  const [unreadByConn, setUnreadByConn] = useState<Record<string, number>>({});
+  const activeChatRef = useRef<ContactEntry | null>(null);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    activeChatRef.current = activeChat;
+  }, [activeChat]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages]);
 
   useEffect(() => {
     if (!user?.voxaId) void refresh();
@@ -63,11 +87,59 @@ export default function ContactsPage() {
     const onUpdate = () => {
       void queryClient.invalidateQueries({ queryKey: ['connections'] });
     };
+    const onMessage = (raw: unknown) => {
+      const msg = raw as DirectMessage;
+      const current = activeChatRef.current;
+      if (current && current.connectionId === msg.connectionId) {
+        setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+      } else {
+        setUnreadByConn((prev) => ({
+          ...prev,
+          [msg.connectionId]: (prev[msg.connectionId] ?? 0) + 1,
+        }));
+      }
+    };
     socket.on('connection:updated', onUpdate);
+    socket.on('chat:message', onMessage);
     return () => {
       socket.off('connection:updated', onUpdate);
+      socket.off('chat:message', onMessage);
     };
   }, [queryClient]);
+
+  const openChat = async (contact: ContactEntry) => {
+    setActiveChat(contact);
+    setUnreadByConn((prev) => ({ ...prev, [contact.connectionId]: 0 }));
+    setLoadingMessages(true);
+    try {
+      const res = await api<{ items: DirectMessage[] }>(
+        `/api/v1/users/connections/${contact.connectionId}/messages`,
+      );
+      setMessages(res.items);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not load chat history.', 'error');
+    } finally {
+      setLoadingMessages(false);
+    }
+  };
+
+  const sendDirectMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeChat || !messageDraft.trim()) return;
+    setSendingMessage(true);
+    try {
+      const res = await api<{ message: DirectMessage }>(
+        `/api/v1/users/connections/${activeChat.connectionId}/messages`,
+        { method: 'POST', body: { text: messageDraft.trim() } },
+      );
+      setMessages((prev) => (prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]));
+      setMessageDraft('');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not send message.', 'error');
+    } finally {
+      setSendingMessage(false);
+    }
+  };
 
   const copyMyId = async () => {
     if (!user?.voxaId) return;
@@ -159,6 +231,10 @@ export default function ContactsPage() {
       void queryClient.invalidateQueries({ queryKey: ['connections'] });
       if (lookup?.connectionId === connectionId) {
         setLookup((prev) => (prev ? { ...prev, connectionStatus: 'NONE', connectionId: null } : null));
+      }
+      if (activeChat?.connectionId === connectionId) {
+        setActiveChat(null);
+        setMessages([]);
       }
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not remove contact.', 'error');
@@ -329,6 +405,19 @@ export default function ContactsPage() {
                 <div className="flex shrink-0 items-center gap-1.5">
                   <Button
                     size="sm"
+                    variant={activeChat?.connectionId === c.connectionId ? 'secondary' : 'outline'}
+                    icon={<MessageSquare size={14} />}
+                    onClick={() => void openChat(c)}
+                  >
+                    Chat
+                    {(unreadByConn[c.connectionId] ?? 0) > 0 && (
+                      <span className="ml-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-teal-600 px-1 text-[10px] font-semibold text-white">
+                        {unreadByConn[c.connectionId]}
+                      </span>
+                    )}
+                  </Button>
+                  <Button
+                    size="sm"
                     icon={<Phone size={14} />}
                     disabled={!!call}
                     loading={busyId === c.user.id}
@@ -351,6 +440,84 @@ export default function ContactsPage() {
           </div>
         )}
       </section>
+
+      {activeChat && (
+        <Card className="overflow-hidden border-teal-600/25">
+          <div className="flex items-center justify-between border-b border-ink-900/10 bg-cream-50 px-5 py-3.5">
+            <div className="flex items-center gap-3">
+              <Avatar name={activeChat.user.displayName} online={activeChat.user.isOnline} size="sm" />
+              <div>
+                <p className="text-sm font-semibold text-ink-900">{activeChat.user.displayName}</p>
+                <p className="text-xs text-ink-500">
+                  {activeChat.user.voxaId ?? ''} · {activeChat.user.isOnline ? 'Online' : 'Offline'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                icon={<Phone size={14} />}
+                disabled={!!call}
+                onClick={() => void callContact(activeChat.user)}
+              >
+                Voice call
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label="Close chat"
+                onClick={() => setActiveChat(null)}
+              >
+                <X size={16} />
+              </Button>
+            </div>
+          </div>
+
+          <div className="h-72 space-y-2.5 overflow-y-auto px-5 py-4">
+            {loadingMessages ? (
+              <p className="py-12 text-center text-xs text-ink-400">Loading conversation…</p>
+            ) : messages.length === 0 ? (
+              <p className="py-12 text-center text-xs text-ink-400">
+                No messages yet. Say hello to {activeChat.user.displayName}.
+              </p>
+            ) : (
+              messages.map((m) => {
+                const mine = m.senderId === user?.id;
+                return (
+                  <div key={m.id} className={mine ? 'text-right' : 'text-left'}>
+                    <div
+                      className={`inline-block max-w-[80%] rounded-2xl px-3.5 py-2 text-sm ${
+                        mine ? 'bg-teal-600 text-white' : 'bg-cream-100 text-ink-900'
+                      }`}
+                    >
+                      {m.text}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+            <div ref={chatEndRef} />
+          </div>
+
+          <form onSubmit={(e) => void sendDirectMessage(e)} className="flex gap-2 border-t border-ink-900/10 bg-cream-50 px-5 py-3">
+            <Input
+              placeholder={`Message ${activeChat.user.displayName}…`}
+              value={messageDraft}
+              onChange={(e) => setMessageDraft(e.target.value)}
+              maxLength={1000}
+            />
+            <Button
+              type="submit"
+              loading={sendingMessage}
+              disabled={!messageDraft.trim()}
+              icon={<Send size={14} />}
+            >
+              Send
+            </Button>
+          </form>
+        </Card>
+      )}
 
       {/* Outgoing requests */}
       {outgoing.length > 0 && (

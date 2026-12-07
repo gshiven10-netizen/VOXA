@@ -1,7 +1,7 @@
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Star, ShieldCheck } from 'lucide-react';
+import { Star, ShieldCheck, Smile } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
@@ -10,6 +10,12 @@ import { cn, formatDuration, timeAgo } from '@/lib/utils';
 import type { CallSession } from '@/types';
 
 const TAGS = ['Felt heard', 'Kind', 'Good listener', 'Helpful perspective', 'Calm presence', 'Respectful', 'Rushed', 'Connection issues'];
+const AFTER_MOODS = [
+  { label: 'Much lighter', score: 5, emoji: '✨' },
+  { label: 'Calmer', score: 4, emoji: '🌿' },
+  { label: 'Same as before', score: 3, emoji: '☁️' },
+  { label: 'Still heavy', score: 2, emoji: '🌙' },
+];
 
 export default function SessionFeedbackPage() {
   const { id } = useParams();
@@ -21,6 +27,7 @@ export default function SessionFeedbackPage() {
   const [tags, setTags] = useState<string[]>([]);
   const [review, setReview] = useState('');
   const [privateNote, setPrivateNote] = useState('');
+  const [afterMood, setAfterMood] = useState<(typeof AFTER_MOODS)[number] | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const { data: session, isLoading } = useQuery({
@@ -57,6 +64,17 @@ export default function SessionFeedbackPage() {
             tags: [],
             reviewText: privateNote,
             isPrivateFeedback: true,
+          },
+        }).catch(() => undefined);
+      }
+      if (afterMood) {
+        await api('/api/v1/users/mood', {
+          method: 'POST',
+          body: {
+            phase: 'AFTER',
+            mood: afterMood.label,
+            score: afterMood.score,
+            callSessionId: session.id,
           },
         }).catch(() => undefined);
       }
@@ -152,6 +170,33 @@ export default function SessionFeedbackPage() {
           <Field label="Private note to the VOXA team (optional)" htmlFor="feedback-private" hint="Never shown to the listener. Use for anything we should know.">
             <Textarea id="feedback-private" rows={2} value={privateNote} onChange={(e) => setPrivateNote(e.target.value)} />
           </Field>
+        </div>
+
+        <div className="mt-4">
+          <p className="label-base flex items-center gap-1.5">
+            <Smile size={14} className="text-teal-600" /> How do you feel after this conversation? (optional)
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {AFTER_MOODS.map((m) => {
+              const active = afterMood?.label === m.label;
+              return (
+                <button
+                  key={m.label}
+                  type="button"
+                  onClick={() => setAfterMood(active ? null : m)}
+                  aria-pressed={active}
+                  className={cn(
+                    'rounded-full border px-3 py-1.5 text-xs font-medium transition-colors',
+                    active
+                      ? 'border-teal-600 bg-teal-50 text-teal-700'
+                      : 'border-ink-900/12 text-ink-600 hover:border-teal-500/40',
+                  )}
+                >
+                  {m.emoji} {m.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <Button className="mt-6 w-full" size="lg" onClick={() => void submit()} loading={submitting} disabled={rating === 0}>

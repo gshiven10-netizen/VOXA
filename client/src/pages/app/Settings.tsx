@@ -1,9 +1,11 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { User, Bell, Ban, Trash2, Download, ShieldAlert } from 'lucide-react';
+import { User, Bell, Ban, Trash2, Download, ShieldAlert, Mic, Shield } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
+import { useCall } from '@/hooks/useCall';
 import { useToast } from '@/hooks/useToast';
+import { MicTestWidget } from '@/components/call/MicTestWidget';
 import { Avatar, Badge, Button, Card, Field, Input, PageLoader, Select, Modal } from '@/components/ui';
 import { formatDate } from '@/lib/utils';
 import type { UserProfile } from '@/types';
@@ -17,6 +19,7 @@ interface BlockedUser {
 
 export default function SettingsPage() {
   const { user, refresh, logout } = useAuth();
+  const { voiceMaskEnabled, setVoiceMaskEnabled } = useCall();
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
@@ -139,6 +142,38 @@ export default function SettingsPage() {
           </span>
         </label>
         <Button className="mt-5" onClick={() => void save()} loading={saving}>Save changes</Button>
+      </Card>
+
+      {/* Audio & Voice Privacy */}
+      <Card className="space-y-4 p-6">
+        <div>
+          <h2 className="flex items-center gap-2 font-display text-lg text-ink-900">
+            <Mic size={18} className="text-teal-600" /> Audio &amp; Voice Privacy
+          </h2>
+          <p className="mt-1 text-sm text-ink-500">
+            Check your microphone and speakers before calls, or enable tone masking for extra privacy on anonymous calls.
+          </p>
+        </div>
+        <MicTestWidget />
+        <label className="flex cursor-pointer items-center justify-between gap-4 rounded-xl bg-cream-50 px-4 py-3">
+          <span>
+            <span className="flex items-center gap-1.5 text-sm font-medium text-ink-900">
+              <Shield size={14} className="text-teal-600" /> Mask my voice by default
+            </span>
+            <span className="block text-xs text-ink-500">
+              Applies a subtle real-time tone filter in the browser so your raw voice print is obscured.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            checked={voiceMaskEnabled}
+            onChange={(e) => {
+              setVoiceMaskEnabled(e.target.checked);
+              toast(e.target.checked ? 'Voice privacy filter enabled' : 'Voice privacy filter disabled', 'info');
+            }}
+            className="h-5 w-5 rounded border-ink-300 text-teal-600 focus:ring-teal-500"
+          />
+        </label>
       </Card>
 
       {/* Notifications */}

@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
-import { BarChart3, TrendingUp, History, Users } from 'lucide-react';
+import { Activity, BarChart3, TrendingUp, History, Users, Wifi } from 'lucide-react';
 import { api } from '@/lib/api';
-import { Card, PageLoader, StatCard } from '@/components/ui';
+import { Badge, Card, PageLoader, StatCard } from '@/components/ui';
 import { AdminPageHeader } from '@/components/layout/AdminShell';
 import { formatINR } from '@/lib/utils';
 
@@ -10,6 +10,14 @@ interface Overview {
   bookingsByStatus: { status: string; count: number }[];
   completedSessions: number;
   revenue: { captured: number; capturedCount: number; refunded: number; refundCount: number };
+  webrtc?: {
+    measuredCalls: number;
+    avgRttMs: number | null;
+    avgJitterMs: number | null;
+    avgPacketLossPct: number | null;
+    ratingBreakdown: { good: number; fair: number; poor: number };
+    candidateBreakdown: { host: number; srflx: number; relay: number };
+  };
 }
 
 export default function AdminAnalyticsPage() {
@@ -75,6 +83,78 @@ export default function AdminAnalyticsPage() {
           </p>
         </Card>
       </div>
+
+      {data.webrtc && (
+        <Card className="space-y-5 p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="flex items-center gap-2 font-display text-lg text-ink-900">
+                <Wifi size={18} className="text-teal-600" /> WebRTC Call Quality &amp; Network Reliability
+              </h2>
+              <p className="mt-0.5 text-xs text-ink-500">
+                Aggregate ICE telemetry sampled from the last 200 completed voice sessions ({data.webrtc.measuredCalls} measured).
+              </p>
+            </div>
+            <Badge tone="teal">
+              <Activity size={12} /> {data.webrtc.measuredCalls} telemetry samples
+            </Badge>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="rounded-xl bg-cream-50 p-4">
+              <p className="text-xs font-medium text-ink-500">Avg Round-Trip Time (RTT)</p>
+              <p className="mt-1 font-display text-2xl text-ink-900">
+                {data.webrtc.avgRttMs !== null ? `${data.webrtc.avgRttMs} ms` : '—'}
+              </p>
+            </div>
+            <div className="rounded-xl bg-cream-50 p-4">
+              <p className="text-xs font-medium text-ink-500">Avg Audio Jitter</p>
+              <p className="mt-1 font-display text-2xl text-ink-900">
+                {data.webrtc.avgJitterMs !== null ? `${data.webrtc.avgJitterMs} ms` : '—'}
+              </p>
+            </div>
+            <div className="rounded-xl bg-cream-50 p-4">
+              <p className="text-xs font-medium text-ink-500">Avg Packet Loss</p>
+              <p className="mt-1 font-display text-2xl text-ink-900">
+                {data.webrtc.avgPacketLossPct !== null ? `${data.webrtc.avgPacketLossPct}%` : '—'}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid gap-6 md:grid-cols-2">
+            <div className="space-y-2.5">
+              <p className="text-xs font-semibold uppercase tracking-wide text-ink-500">Call quality ratings</p>
+              {(['good', 'fair', 'poor'] as const).map((tier) => {
+                const count = data.webrtc!.ratingBreakdown[tier];
+                const total = Math.max(1, data.webrtc!.measuredCalls);
+                const pct = Math.round((count / total) * 100);
+                const barTone = tier === 'good' ? 'bg-emerald-600' : tier === 'fair' ? 'bg-amber-500' : 'bg-red-500';
+                return (
+                  <div key={tier} className="flex items-center gap-3 text-xs">
+                    <span className="w-12 capitalize text-ink-600">{tier}</span>
+                    <div className="h-4 flex-1 overflow-hidden rounded-full bg-cream-100">
+                      <div className={`h-full rounded-full ${barTone}`} style={{ width: `${count > 0 ? Math.max(6, pct) : 0}%` }} />
+                    </div>
+                    <span className="w-14 text-right font-medium text-ink-700">{count} ({pct}%)</span>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="space-y-2.5">
+              <p className="text-xs font-semibold uppercase tracking-wide text-ink-500">ICE candidate path</p>
+              <div className="flex flex-wrap gap-2">
+                <Badge tone="green">Direct / Host: {data.webrtc.candidateBreakdown.host}</Badge>
+                <Badge tone="teal">STUN (srflx): {data.webrtc.candidateBreakdown.srflx}</Badge>
+                <Badge tone="amber">TURN Relay: {data.webrtc.candidateBreakdown.relay}</Badge>
+              </div>
+              <p className="text-xs leading-relaxed text-ink-500">
+                High TURN relay percentages indicate strict corporate or symmetric NAT firewalls; verify TURN credentials remain healthy.
+              </p>
+            </div>
+          </div>
+        </Card>
+      )}
     </div>
   );
 }

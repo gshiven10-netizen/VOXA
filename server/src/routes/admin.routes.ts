@@ -48,6 +48,7 @@ router.get('/overview', async (req: AuthenticatedRequest, res: Response, next) =
       openSafetyCases,
       revenueAgg,
       refundAgg,
+      telemetryRows,
     ] = await Promise.all([
       prisma.user.count({ where: { isActive: true } }),
       prisma.user.count({ where: { isActive: true, role: Role.MEMBER } }),
@@ -61,7 +62,30 @@ router.get('/overview', async (req: AuthenticatedRequest, res: Response, next) =
       prisma.safetyCase.count({ where: { status: CaseStatus.OPEN } }),
       prisma.payment.aggregate({ where: { status: 'CAPTURED' }, _sum: { amount: true }, _count: true }),
       prisma.refund.aggregate({ where: { status: { in: ['PROCESSING', 'COMPLETED'] } }, _sum: { amount: true }, _count: true }),
+      prisma.callSession.findMany({
+        where: { status: 'COMPLETED' },
+        select: { qualityStats: true },
+        orderBy: { createdAt: 'desc' },
+        take: 200,
+      }),
     ]);
+
+    const parsedStats = telemetryRows
+      .map((r) => r.qualityStats as { rttMs?: number | null; jitterMs?: number | null; packetLossPct?: number | null; candidateType?: string | null; rating?: string } | null)
+      .filter((q): q is NonNullable<typeof q> => !!q && typeof q === 'object');
+
+    const rtts = parsedStats.map((q) => q.rttMs).filter((v): v is number => typeof v === 'number');
+    const jitters = parsedStats.map((q) => q.jitterMs).filter((v): v is number => typeof v === 'number');
+    const losses = parsedStats.map((q) => q.packetLossPct).filter((v): v is number => typeof v === 'number');
+
+    const ratingBreakdown = { good: 0, fair: 0, poor: 0 };
+    const candidateBreakdown = { host: 0, srflx: 0, relay: 0 };
+    for (const q of parsedStats) {
+      if (q.rating === 'good' || q.rating === 'fair' || q.rating === 'poor') ratingBreakdown[q.rating] += 1;
+      if (q.candidateType === 'host' || q.candidateType === 'srflx' || q.candidateType === 'relay') {
+        candidateBreakdown[q.candidateType] += 1;
+      }
+    }
 
     res.json({
       success: true,
@@ -76,6 +100,14 @@ router.get('/overview', async (req: AuthenticatedRequest, res: Response, next) =
           capturedCount: revenueAgg._count,
           refunded: refundAgg._sum.amount ?? 0,
           refundCount: refundAgg._count,
+        },
+        webrtc: {
+          measuredCalls: parsedStats.length,
+          avgRttMs: rtts.length ? Math.round(rtts.reduce((a, b) => a + b, 0) / rtts.length) : null,
+          avgJitterMs: jitters.length ? Math.round(jitters.reduce((a, b) => a + b, 0) / jitters.length) : null,
+          avgPacketLossPct: losses.length ? Number((losses.reduce((a, b) => a + b, 0) / losses.length).toFixed(2)) : null,
+          ratingBreakdown,
+          candidateBreakdown,
         },
       },
     });

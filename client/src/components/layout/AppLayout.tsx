@@ -16,6 +16,7 @@ import {
   Users,
   UserPlus,
   Shuffle,
+  Radio,
   ClipboardCheck,
   BarChart3,
   FileClock,
@@ -36,6 +37,7 @@ const navByRole: Record<string, { to: string; label: string; icon: typeof Layout
   MEMBER: [
     { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { to: '/random', label: 'Random Anonymous Call', icon: Shuffle },
+    { to: '/circles', label: 'Audio Circles', icon: Radio },
     { to: '/choose-conversation', label: 'New Conversation', icon: MessagesSquare },
     { to: '/contacts', label: 'Contacts & Direct Call', icon: UserPlus },
     { to: '/explore/listeners', label: 'Find a Listener', icon: Compass },
@@ -49,6 +51,7 @@ const navByRole: Record<string, { to: string; label: string; icon: typeof Layout
   LISTENER: [
     { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { to: '/random', label: 'Random Anonymous Call', icon: Shuffle },
+    { to: '/circles', label: 'Audio Circles', icon: Radio },
     { to: '/contacts', label: 'Contacts & Direct Call', icon: UserPlus },
     { to: '/listener/requests', label: 'Incoming Requests', icon: Bell },
     { to: '/listener/availability', label: 'Availability', icon: CalendarDays },
@@ -61,6 +64,7 @@ const navByRole: Record<string, { to: string; label: string; icon: typeof Layout
   THERAPIST: [
     { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { to: '/random', label: 'Random Anonymous Call', icon: Shuffle },
+    { to: '/circles', label: 'Audio Circles', icon: Radio },
     { to: '/contacts', label: 'Contacts & Direct Call', icon: UserPlus },
     { to: '/pro/verification', label: 'Verification', icon: ShieldCheck },
     { to: '/pro/calendar', label: 'Appointments', icon: CalendarDays },

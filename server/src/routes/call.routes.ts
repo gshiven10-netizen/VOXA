@@ -1,10 +1,11 @@
 import { Router, Response } from 'express';
+import crypto from 'crypto';
 import { z } from 'zod';
 import { SessionStatus, SessionType, Role, ConnectionStatus } from '@prisma/client';
 import { prisma } from '../db.js';
 import { requireAuth } from '../middlewares/auth.js';
 import { AppError } from '../middlewares/errorHandler.js';
-import { emitToUser } from '../realtime/io.js';
+import { emitToUser, listAudioCircles } from '../realtime/io.js';
 import { AuthenticatedRequest } from '../types/index.js';
 
 const router = Router();
@@ -154,6 +155,37 @@ router.post('/initiate', requireAuth, async (req: AuthenticatedRequest, res: Res
   } catch (err) {
     next(err);
   }
+});
+
+// GET /api/v1/calls/ice-servers - STUN + optional ephemeral HMAC-SHA1 TURN credentials
+router.get('/ice-servers', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+  ];
+
+  const turnUrls = process.env.TURN_URLS?.split(',').map((u) => u.trim()).filter(Boolean) ?? [];
+  const turnSecret = process.env.TURN_SECRET;
+  if (turnUrls.length > 0 && turnSecret) {
+    const ttlSeconds = 3600;
+    const expiry = Math.floor(Date.now() / 1000) + ttlSeconds;
+    const username = `${expiry}:${req.user!.id}`;
+    const credential = crypto.createHmac('sha1', turnSecret).update(username).digest('base64');
+    iceServers.push({ urls: turnUrls, username, credential });
+  } else if (turnUrls.length > 0 && process.env.TURN_USERNAME && process.env.TURN_CREDENTIAL) {
+    iceServers.push({
+      urls: turnUrls,
+      username: process.env.TURN_USERNAME,
+      credential: process.env.TURN_CREDENTIAL,
+    });
+  }
+
+  res.json({ success: true, data: { iceServers } });
+});
+
+// GET /api/v1/calls/circles - active group Audio Circle rooms
+router.get('/circles', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+  res.json({ success: true, data: { items: listAudioCircles() } });
 });
 
 // GET /api/v1/calls/user/history

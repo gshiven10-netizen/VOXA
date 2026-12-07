@@ -1,6 +1,6 @@
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { MessagesSquare, CalendarDays, History, Bell, Clock, ArrowRight, Star, HeartHandshake, UserPlus, Copy, Shuffle } from 'lucide-react';
+import { MessagesSquare, CalendarDays, History, Bell, Clock, ArrowRight, Star, HeartHandshake, UserPlus, Copy, Shuffle, Smile, Radio } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
@@ -33,6 +33,7 @@ export default function DashboardPage() {
         recentSessions?: (CallSession & { host?: { profile?: { displayName?: string } } })[];
         upcomingBookings?: (Booking & { professionalProfile?: { title: string; user: { profile?: { displayName?: string } } } })[];
         stats: { pendingFeedback?: number; unreadNotifications?: number };
+        moodSummary?: { totalCheckins: number; feltLighterCount: number; latestMood: string | null };
       }>('/api/v1/users/me/dashboard'),
     refetchInterval: 30_000,
   });
@@ -135,6 +136,12 @@ export default function DashboardPage() {
         <section aria-labelledby="quick-cat">
           <h2 id="quick-cat" className="text-sm font-semibold uppercase tracking-wide text-ink-500">Quick start</h2>
           <div className="mt-3 flex flex-wrap gap-2">
+            <Link
+              to="/circles"
+              className="inline-flex items-center gap-1.5 rounded-full border border-teal-600/25 bg-teal-50 px-4 py-2 text-sm font-medium text-teal-700 transition-colors hover:bg-teal-100"
+            >
+              <Radio size={14} /> Audio Circles
+            </Link>
             {categories.slice(0, 5).map((c) => (
               <Link
                 key={c.id}
@@ -146,6 +153,29 @@ export default function DashboardPage() {
             ))}
           </div>
         </section>
+      )}
+
+      {/* Wellbeing snapshot */}
+      {data?.moodSummary && data.moodSummary.totalCheckins > 0 && (
+        <Card className="flex flex-wrap items-center justify-between gap-4 border-teal-600/20 bg-teal-50/40 px-5 py-4">
+          <div className="flex items-center gap-3">
+            <div className="grid h-10 w-10 place-items-center rounded-full bg-teal-600/10 text-teal-700">
+              <Smile size={20} />
+            </div>
+            <div>
+              <p className="text-sm font-semibold text-ink-900">Your mood reflections</p>
+              <p className="text-xs text-ink-600">
+                {data.moodSummary.totalCheckins} check-in{data.moodSummary.totalCheckins === 1 ? '' : 's'} logged
+                {data.moodSummary.feltLighterCount > 0 &&
+                  ` · felt calmer or lighter after ${data.moodSummary.feltLighterCount} conversation${data.moodSummary.feltLighterCount === 1 ? '' : 's'}`}
+                {data.moodSummary.latestMood && ` · latest: ${data.moodSummary.latestMood}`}
+              </p>
+            </div>
+          </div>
+          <Link to="/random">
+            <Button size="sm" variant="outline">Start a check-in call</Button>
+          </Link>
+        </Card>
       )}
 
       {/* Stats */}

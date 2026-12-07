@@ -181,6 +181,8 @@ model User {
   safetyCasesAsReported SafetyCase[]          @relation("ReportedCases")
   sentConnections       UserConnection[]      @relation("SentConnections")
   receivedConnections   UserConnection[]      @relation("ReceivedConnections")
+  sentDirectMessages    DirectMessage[]       @relation("SentDirectMessages")
+  moodCheckIns          MoodCheckIn[]
 
   @@index([email])
   @@index([role])
@@ -196,8 +198,36 @@ model UserConnection {
   createdAt   DateTime         @default(now())
   updatedAt   DateTime         @updatedAt
 
+  messages    DirectMessage[]
+
   @@unique([requesterId, recipientId])
   @@index([recipientId, status])
+}
+
+model DirectMessage {
+  id           String         @id @default(uuid())
+  connectionId String
+  connection   UserConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  senderId     String
+  sender       User           @relation("SentDirectMessages", fields: [senderId], references: [id], onDelete: Cascade)
+  text         String
+  createdAt    DateTime       @default(now())
+
+  @@index([connectionId, createdAt])
+}
+
+model MoodCheckIn {
+  id            String       @id @default(uuid())
+  userId        String
+  user          User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  callSessionId String?
+  callSession   CallSession? @relation(fields: [callSessionId], references: [id], onDelete: SetNull)
+  phase         String       // BEFORE | AFTER
+  mood          String       // stressed | lonely | anxious | okay | calm | happy
+  score         Int          @default(3)
+  createdAt     DateTime     @default(now())
+
+  @@index([userId, createdAt])
 }
 
 model UserProfile {
@@ -395,6 +425,7 @@ model CallSession {
   feedbacks       SessionFeedback[]
   userReports     UserReport[]
   safetyCases     SafetyCase[]
+  moodCheckIns    MoodCheckIn[]
 
   @@index([memberId])
   @@index([hostId])

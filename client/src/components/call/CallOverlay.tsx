@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Mic,
@@ -12,17 +12,23 @@ import {
   SkipForward,
   Star,
   MessageCircle,
+  MessageSquare,
   Sparkles,
   Award,
   UserPlus,
   CheckCircle2,
   Lightbulb,
   Wifi,
+  Send,
+  Shield,
+  X,
 } from 'lucide-react';
 import { useCall } from '@/hooks/useCall';
 import { Avatar, Badge, Button } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import type { AnonymousPeerSummary } from '@/types';
+
+const QUICK_REACTIONS = ['❤️', '👏', '🙌', '😊', '🫂'];
 
 function useCallTimer(startedAt: number | null) {
   const [seconds, setSeconds] = useState(0);
@@ -227,20 +233,39 @@ export function ActiveCallOverlay() {
     dismissEndedPrompt,
     stayConnected,
     requestStayConnected,
+    chatMessages,
+    sendChatMessage,
+    reactions,
+    sendReaction,
+    voiceMaskEnabled,
   } = useCall();
   const isActive = call && ['ringing-outgoing', 'connecting', 'active', 'ended'].includes(call.phase);
   const [startAt, setStartAt] = useState<number | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatInput, setChatInput] = useState('');
+  const [seenCount, setSeenCount] = useState(0);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
   const seconds = useCallTimer(startAt);
 
   useEffect(() => {
     if (call?.phase === 'active' && startAt === null) setStartAt(Date.now());
     if (!call || call.phase === 'idle' || call.phase === 'ringing-outgoing' || call.phase === 'connecting') {
       setStartAt(null);
+      setChatOpen(false);
+      setSeenCount(0);
     }
   }, [call?.phase, startAt]);
 
+  useEffect(() => {
+    if (chatOpen) {
+      setSeenCount(chatMessages.length);
+      chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [chatOpen, chatMessages.length]);
+
   if (!call || !isActive) return null;
 
+  const unreadChat = Math.max(0, chatMessages.length - seenCount);
   const combinedLevel = Math.max(audioLevels.remote, audioLevels.local * 0.7);
   const modeLabel =
     call.session.sessionType === 'PROFESSIONAL_CONSULTATION'
@@ -262,8 +287,26 @@ export function ActiveCallOverlay() {
           ? 'Call ended'
           : formatClock(seconds);
 
+  const submitChat = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!chatInput.trim()) return;
+    sendChatMessage(chatInput);
+    setChatInput('');
+  };
+
   return (
     <div className="fixed inset-0 z-[70] flex flex-col items-center justify-center bg-gradient-to-b from-ink-900 via-[#13202e] to-black text-white" role="region" aria-label="Active voice call">
+      {/* Floating reactions */}
+      {reactions.length > 0 && (
+        <div className="pointer-events-none fixed right-6 top-6 z-[80] flex flex-col items-end gap-2">
+          {reactions.map((r) => (
+            <span key={r.id} className="animate-fade-up rounded-full bg-white/15 px-3 py-1.5 text-xl backdrop-blur">
+              {r.emoji}
+            </span>
+          ))}
+        </div>
+      )}
+
       <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-6 text-center">
         {call.phase === 'active' ? (
           <div className="relative mb-5">
@@ -279,9 +322,17 @@ export function ActiveCallOverlay() {
           </div>
         )}
 
-        <span className="mb-2 rounded-full bg-white/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-teal-300">
-          {modeLabel}
-        </span>
+        <div className="mb-2 flex flex-wrap items-center justify-center gap-2">
+          <span className="rounded-full bg-white/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-teal-300">
+            {modeLabel}
+          </span>
+          {voiceMaskEnabled && !call.isDemo && call.phase !== 'ended' && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-teal-500/20 px-2.5 py-1 text-[11px] font-medium text-teal-200">
+              <Shield size={11} /> Voice masked
+            </span>
+          )}
+        </div>
+
         <h2 className="font-display text-3xl">{call.peerName}</h2>
         <p className="mt-2 flex items-center gap-2.5 text-teal-300">
           {call.phase === 'active' ? <VoiceBars level={combinedLevel} /> : <AudioWaveform size={18} className="animate-pulse" />}
@@ -308,12 +359,58 @@ export function ActiveCallOverlay() {
           </div>
         )}
 
-        {call.peerSummary && call.phase !== 'ended' && <PeerSummaryCard summary={call.peerSummary} dark />}
+        {call.peerSummary && call.phase !== 'ended' && !chatOpen && <PeerSummaryCard summary={call.peerSummary} dark />}
 
-        {call.phase === 'active' && call.peerSummary?.icebreaker && (
+        {call.phase === 'active' && call.peerSummary?.icebreaker && !chatOpen && (
           <div className="mt-3 flex max-w-sm items-start gap-2 rounded-2xl border border-teal-400/25 bg-teal-500/10 px-3.5 py-2.5 text-left text-xs text-teal-100">
             <Lightbulb size={15} className="mt-0.5 shrink-0 text-teal-300" />
             <span>{call.peerSummary.icebreaker}</span>
+          </div>
+        )}
+
+        {/* Ephemeral P2P in-call chat panel */}
+        {call.phase === 'active' && chatOpen && (
+          <div className="mt-4 flex h-64 w-full max-w-sm flex-col rounded-2xl border border-white/15 bg-black/40 p-3 text-left backdrop-blur">
+            <div className="flex items-center justify-between border-b border-white/10 pb-2">
+              <span className="text-xs font-semibold text-teal-300">Ephemeral P2P chat (not saved)</span>
+              <button onClick={() => setChatOpen(false)} className="text-white/60 hover:text-white" aria-label="Close chat">
+                <X size={15} />
+              </button>
+            </div>
+            <div className="flex-1 space-y-2 overflow-y-auto py-2 text-xs">
+              {chatMessages.length === 0 && (
+                <p className="text-center text-white/40">Say hi or share a link — disappears when the call ends.</p>
+              )}
+              {chatMessages.map((m) => (
+                <div key={m.id} className={cn('flex', m.sender === 'me' ? 'justify-end' : 'justify-start')}>
+                  <span
+                    className={cn(
+                      'max-w-[80%] rounded-xl px-3 py-1.5',
+                      m.sender === 'me' ? 'bg-teal-600 text-white' : 'bg-white/15 text-white/90'
+                    )}
+                  >
+                    {m.text}
+                  </span>
+                </div>
+              ))}
+              <div ref={chatEndRef} />
+            </div>
+            <form onSubmit={submitChat} className="mt-1 flex gap-1.5">
+              <input
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                placeholder="Type an ephemeral message…"
+                className="flex-1 rounded-xl bg-white/10 px-3 py-1.5 text-xs text-white placeholder-white/40 focus:outline-none focus:ring-1 focus:ring-teal-400"
+              />
+              <button
+                type="submit"
+                disabled={!chatInput.trim()}
+                aria-label="Send message"
+                className="rounded-xl bg-teal-600 px-3 py-1.5 text-white disabled:opacity-40"
+              >
+                <Send size={13} />
+              </button>
+            </form>
           </div>
         )}
 
@@ -404,8 +501,23 @@ export function ActiveCallOverlay() {
       </div>
 
       {call.phase !== 'ended' && (
-        <div className="pb-12 pt-4">
-          <div className="flex items-center gap-4">
+        <div className="pb-10 pt-3">
+          {call.phase === 'active' && (
+            <div className="mb-4 flex items-center justify-center gap-2">
+              {QUICK_REACTIONS.map((emoji) => (
+                <button
+                  key={emoji}
+                  onClick={() => sendReaction(emoji)}
+                  className="rounded-full bg-white/10 px-2.5 py-1 text-base transition-transform hover:scale-110 hover:bg-white/20"
+                  aria-label={`Send ${emoji} reaction`}
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="flex items-center justify-center gap-4">
             <button
               onClick={toggleMute}
               aria-pressed={isMuted}
@@ -424,6 +536,21 @@ export function ActiveCallOverlay() {
             >
               <PhoneOff size={26} />
             </button>
+            {call.phase === 'active' && (
+              <button
+                onClick={() => setChatOpen((o) => !o)}
+                aria-label="Toggle in-call chat"
+                className={cn(
+                  'relative flex h-14 w-14 items-center justify-center rounded-full transition-colors',
+                  chatOpen ? 'bg-teal-600 text-white' : 'bg-white/10 text-white hover:bg-white/20'
+                )}
+              >
+                <MessageSquare size={20} />
+                {unreadChat > 0 && !chatOpen && (
+                  <span className="absolute right-2 top-2 h-2.5 w-2.5 rounded-full bg-amber-400" />
+                )}
+              </button>
+            )}
             {call.isRandomMatch && call.phase === 'ringing-outgoing' && (
               <button
                 onClick={() => void skipCall()}

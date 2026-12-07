@@ -142,7 +142,7 @@ router.get('/me/dashboard', requireAuth, async (req: AuthenticatedRequest, res: 
     }
 
     // MEMBER (and ADMIN acting as member)
-    const [recentSessions, upcomingBookings, pendingFeedback, notifications] = await Promise.all([
+    const [recentSessions, upcomingBookings, pendingFeedback, notifications, moodRows] = await Promise.all([
       prisma.callSession.findMany({
         where: { OR: [{ memberId: userId }, { hostId: userId }] },
         orderBy: { createdAt: 'desc' },
@@ -177,11 +177,29 @@ router.get('/me/dashboard', requireAuth, async (req: AuthenticatedRequest, res: 
         where: { memberId: userId, status: 'COMPLETED', feedbacks: { none: { authorId: userId } } },
       }),
       prisma.notification.count({ where: { userId, isRead: false } }),
+      prisma.moodCheckIn.findMany({
+        where: { userId },
+        orderBy: { createdAt: 'desc' },
+        take: 20,
+        select: { phase: true, mood: true, score: true, callSessionId: true, createdAt: true },
+      }),
     ]);
+
+    const afterPositive = moodRows.filter((m) => m.phase === 'AFTER' && m.score >= 4).length;
 
     res.json({
       success: true,
-      data: { role, recentSessions, upcomingBookings, stats: { pendingFeedback, unreadNotifications: notifications } },
+      data: {
+        role,
+        recentSessions,
+        upcomingBookings,
+        stats: { pendingFeedback, unreadNotifications: notifications },
+        moodSummary: {
+          totalCheckins: moodRows.length,
+          feltLighterCount: afterPositive,
+          latestMood: moodRows[0]?.mood ?? null,
+        },
+      },
     });
   } catch (err) {
     next(err);
@@ -530,6 +548,88 @@ router.delete('/connections/:id', requireAuth, async (req: AuthenticatedRequest,
     const otherId = connection.requesterId === req.user!.id ? connection.recipientId : connection.requesterId;
     emitToUser(otherId, 'connection:updated', {});
     res.json({ success: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/users/connections/:id/messages - direct text chat history for an accepted contact
+router.get('/connections/:id/messages', requireAuth, async (req: AuthenticatedRequest, res: Response, next) => {
+  try {
+    const userId = req.user!.id;
+    const connection = await prisma.userConnection.findUnique({ where: { id: req.params.id } });
+    if (!connection || connection.status !== ConnectionStatus.ACCEPTED) {
+      throw new AppError('Accepted contact connection not found.', 404);
+    }
+    if (connection.requesterId !== userId && connection.recipientId !== userId) {
+      throw new AppError('Unauthorized.', 403);
+    }
+
+    const items = await prisma.directMessage.findMany({
+      where: { connectionId: connection.id },
+      orderBy: { createdAt: 'asc' },
+      take: 100,
+      select: { id: true, connectionId: true, senderId: true, text: true, createdAt: true },
+    });
+
+    res.json({ success: true, data: { items } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/users/connections/:id/messages - send a real-time message to an accepted contact
+router.post('/connections/:id/messages', requireAuth, async (req: AuthenticatedRequest, res: Response, next) => {
+  try {
+    const userId = req.user!.id;
+    const { text } = z.object({ text: z.string().trim().min(1).max(1000) }).parse(req.body);
+
+    const connection = await prisma.userConnection.findUnique({ where: { id: req.params.id } });
+    if (!connection || connection.status !== ConnectionStatus.ACCEPTED) {
+      throw new AppError('Accepted contact connection not found.', 404);
+    }
+    if (connection.requesterId !== userId && connection.recipientId !== userId) {
+      throw new AppError('Unauthorized.', 403);
+    }
+
+    const message = await prisma.directMessage.create({
+      data: {
+        connectionId: connection.id,
+        senderId: userId,
+        text,
+      },
+      select: { id: true, connectionId: true, senderId: true, text: true, createdAt: true },
+    });
+
+    const otherId = connection.requesterId === userId ? connection.recipientId : connection.requesterId;
+    emitToUser(otherId, 'chat:message', message);
+
+    res.status(201).json({ success: true, data: { message } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/users/mood - record a before/after mood check-in
+router.post('/mood', requireAuth, async (req: AuthenticatedRequest, res: Response, next) => {
+  try {
+    const schema = z.object({
+      phase: z.enum(['BEFORE', 'AFTER']),
+      mood: z.string().min(2).max(24),
+      score: z.number().int().min(1).max(5).default(3),
+      callSessionId: z.string().uuid().optional(),
+    });
+    const body = schema.parse(req.body);
+    const checkIn = await prisma.moodCheckIn.create({
+      data: {
+        userId: req.user!.id,
+        phase: body.phase,
+        mood: body.mood,
+        score: body.score,
+        callSessionId: body.callSessionId,
+      },
+    });
+    res.status(201).json({ success: true, data: { checkIn } });
   } catch (err) {
     next(err);
   }

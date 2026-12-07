@@ -3,34 +3,14 @@ import type { ReactNode } from 'react';
 import { getSocket, socket } from '@/lib/socket';
 import { api } from '@/lib/api';
 import { createStreamLevelMonitor, playCallCue } from '@/lib/soundCues';
+import { createMaskedVoiceStream } from '@/lib/voiceMask';
 import { useAuth } from '@/hooks/useAuth';
 import type { AnonymousPeerSummary, CallSession } from '@/types';
 
-/**
- * Call state machine + WebRTC wiring.
- *
- * Real mode:  browser WebRTC peer connection relayed through our Socket.IO
- *             signaling server (offer / answer / ICE). Media never touches
- *             the VOXA server. Both sides add their microphone track, so
- *             audio is fully two-way.
- * Demo mode:  when getUserMedia is unavailable on EITHER side (denied
- *             permission, no mic, unsupported browser) the call continues
- *             as a clearly labelled simulated call — status transitions and
- *             session records stay identical, but no real audio flows and
- *             the UI says so.
- *
- * Signaling order (avoids the classic no-audio races):
- *   caller: startCall → REST initiate → rings
- *   receiver: acceptCall → emits call:accept (does NOT build a PC yet)
- *   caller: on call:accepted → builds PC → offer → emits call:offer
- *   receiver: on call:offer → builds PC (once) → remote → answer
- *   both: trickle ICE, queued if it arrives before the PC/remote exists
- */
-
 export type CallPhase =
   | 'idle'
-  | 'ringing-outgoing' // we initiated, waiting for the other side
-  | 'ringing-incoming' // someone is calling us
+  | 'ringing-outgoing'
+  | 'ringing-incoming'
   | 'connecting'
   | 'active'
   | 'ended';
@@ -44,6 +24,19 @@ export interface ActiveCall {
   isRandomMatch?: boolean;
   peerSummary?: AnonymousPeerSummary;
   error?: string;
+}
+
+export interface InCallMessage {
+  id: string;
+  sender: 'me' | 'peer';
+  text: string;
+  at: number;
+}
+
+export interface FloatingReaction {
+  id: string;
+  emoji: string;
+  from: 'me' | 'peer';
 }
 
 interface StartCallInput {
@@ -95,11 +88,17 @@ interface CallContextValue {
   dismissEndedPrompt: () => void;
   stayConnected: StayConnectedState;
   requestStayConnected: () => Promise<void>;
+  chatMessages: InCallMessage[];
+  sendChatMessage: (text: string) => void;
+  reactions: FloatingReaction[];
+  sendReaction: (emoji: string) => void;
+  voiceMaskEnabled: boolean;
+  setVoiceMaskEnabled: (enabled: boolean) => void;
 }
 
 const CallContext = createContext<CallContextValue | null>(null);
 
-function buildIceServers(): RTCIceServer[] {
+function buildFallbackIceServers(): RTCIceServer[] {
   const servers: RTCIceServer[] = [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
@@ -115,8 +114,9 @@ function buildIceServers(): RTCIceServer[] {
   return servers;
 }
 
-const ICE_SERVERS = buildIceServers();
+const FALLBACK_ICE_SERVERS = buildFallbackIceServers();
 const RING_TIMEOUT_MS = 30_000;
+const MASK_PREF_KEY = 'voxa_voice_mask';
 
 const AUDIO_CONSTRAINTS: MediaTrackConstraints = {
   echoCancellation: true,
@@ -150,19 +150,29 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [callQuality, setCallQuality] = useState<CallQualityMetrics | null>(null);
   const [lastEndedCall, setLastEndedCall] = useState<EndedCallPrompt | null>(null);
   const [stayConnected, setStayConnected] = useState<StayConnectedState>({ status: 'idle' });
-  const callQualityRef = useRef<CallQualityMetrics | null>(null);
-  callQualityRef.current = callQuality;
-  const iceRestartTimerRef = useRef<number | null>(null);
+  const [chatMessages, setChatMessages] = useState<InCallMessage[]>([]);
+  const [reactions, setReactions] = useState<FloatingReaction[]>([]);
+  const [voiceMaskEnabled, setVoiceMaskState] = useState<boolean>(() => localStorage.getItem(MASK_PREF_KEY) === 'true');
+
+  const setVoiceMaskEnabled = useCallback((enabled: boolean) => {
+    setVoiceMaskState(enabled);
+    localStorage.setItem(MASK_PREF_KEY, String(enabled));
+  }, []);
+
+  const voiceMaskRef = useRef(voiceMaskEnabled);
+  voiceMaskRef.current = voiceMaskEnabled;
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
+  const dataChannelRef = useRef<RTCDataChannel | null>(null);
   const creatingPcRef = useRef<{ sessionId: string; promise: Promise<RTCPeerConnection | null> } | null>(null);
   const prewarmedStreamRef = useRef<MediaStream | null>(null);
+  const rawStreamRef = useRef<MediaStream | null>(null);
+  const maskCleanupRef = useRef<(() => void) | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
-  const remoteStreamRef = useRef<MediaStream | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
-  const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]); // PC exists, remote description not yet set
-  const earlyCandidatesRef = useRef<RTCIceCandidateInit[]>([]); // arrived before the PC existed at all
-  const negotiatedForRef = useRef<string | null>(null); // session we already sent offer/answer for
+  const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const earlyCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const negotiatedForRef = useRef<string | null>(null);
   const acceptingForRef = useRef<string | null>(null);
   const endTimerRef = useRef<number | null>(null);
   const isMutedRef = useRef(false);
@@ -171,8 +181,37 @@ export function CallProvider({ children }: { children: ReactNode }) {
   phaseRef.current = call;
   const lastEndedRef = useRef<EndedCallPrompt | null>(null);
   lastEndedRef.current = lastEndedCall;
+  const callQualityRef = useRef<CallQualityMetrics | null>(null);
+  callQualityRef.current = callQuality;
+  const iceRestartTimerRef = useRef<number | null>(null);
   const localMonitorRef = useRef<{ sample: () => number; stop: () => void } | null>(null);
   const remoteMonitorRef = useRef<{ sample: () => number; stop: () => void } | null>(null);
+  const iceServersCacheRef = useRef<{ fetchedAt: number; servers: RTCIceServer[] } | null>(null);
+
+  const getIceServers = useCallback(async (): Promise<RTCIceServer[]> => {
+    const cached = iceServersCacheRef.current;
+    if (cached && Date.now() - cached.fetchedAt < 30 * 60_000) {
+      return cached.servers;
+    }
+    try {
+      const res = await api<{ iceServers: RTCIceServer[] }>('/api/v1/calls/ice-servers');
+      if (Array.isArray(res.iceServers) && res.iceServers.length > 0) {
+        iceServersCacheRef.current = { fetchedAt: Date.now(), servers: res.iceServers };
+        return res.iceServers;
+      }
+    } catch {
+      /* fallback to static STUN/TURN */
+    }
+    return FALLBACK_ICE_SERVERS;
+  }, []);
+
+  const pushReaction = useCallback((emoji: string, from: 'me' | 'peer') => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setReactions((prev) => [...prev.slice(-8), { id, emoji, from }]);
+    window.setTimeout(() => {
+      setReactions((prev) => prev.filter((r) => r.id !== id));
+    }, 2400);
+  }, []);
 
   const clearEndTimer = useCallback(() => {
     if (endTimerRef.current !== null) {
@@ -199,13 +238,22 @@ export function CallProvider({ children }: { children: ReactNode }) {
     localMonitorRef.current = null;
     remoteMonitorRef.current?.stop();
     remoteMonitorRef.current = null;
+    maskCleanupRef.current?.();
+    maskCleanupRef.current = null;
+    try {
+      dataChannelRef.current?.close();
+    } catch {
+      /* ignore */
+    }
+    dataChannelRef.current = null;
     pcRef.current?.close();
     pcRef.current = null;
     prewarmedStreamRef.current?.getTracks().forEach((t) => t.stop());
     prewarmedStreamRef.current = null;
+    rawStreamRef.current?.getTracks().forEach((t) => t.stop());
+    rawStreamRef.current = null;
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     localStreamRef.current = null;
-    remoteStreamRef.current = null;
     pendingCandidatesRef.current = [];
     earlyCandidatesRef.current = [];
     negotiatedForRef.current = null;
@@ -217,6 +265,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
     if (resetMuteState) {
       setIsMuted(false);
       setPeerMuted(false);
+      setChatMessages([]);
+      setReactions([]);
     }
     if (iceRestartTimerRef.current !== null) {
       window.clearTimeout(iceRestartTimerRef.current);
@@ -269,13 +319,32 @@ export function CallProvider({ children }: { children: ReactNode }) {
       .catch(() => setAudioBlocked(true));
   }, []);
 
-  /**
-   * Builds (or returns the existing) peer connection with the local mic
-   * attached. Reuses a pre-warmed mic stream when available so receiver
-   * acceptance avoids a second getUserMedia prompt/delay.
-   */
+  const attachDataChannel = useCallback(
+    (dc: RTCDataChannel) => {
+      dataChannelRef.current = dc;
+      dc.onmessage = (event) => {
+        try {
+          const parsed = JSON.parse(String(event.data)) as
+            | { type: 'chat'; id: string; text: string; at: number }
+            | { type: 'reaction'; emoji: string };
+          if (parsed.type === 'chat' && parsed.text) {
+            setChatMessages((prev) => [
+              ...prev.slice(-99),
+              { id: parsed.id, sender: 'peer', text: parsed.text, at: parsed.at || Date.now() },
+            ]);
+          } else if (parsed.type === 'reaction' && parsed.emoji) {
+            pushReaction(parsed.emoji, 'peer');
+          }
+        } catch {
+          /* ignore malformed channel payloads */
+        }
+      };
+    },
+    [pushReaction]
+  );
+
   const createPeerConnection = useCallback(
-    async (sessionId: string): Promise<RTCPeerConnection | null> => {
+    async (sessionId: string, isCaller: boolean): Promise<RTCPeerConnection | null> => {
       const existing = pcRef.current;
       if (existing && existing.connectionState !== 'closed' && existing.signalingState !== 'closed') {
         return existing;
@@ -289,40 +358,65 @@ export function CallProvider({ children }: { children: ReactNode }) {
         prewarmedStreamRef.current = null;
         cleanupMedia(false);
 
-        let stream: MediaStream | null = null;
+        let rawStream: MediaStream | null = null;
         if (prewarmed && prewarmed.getAudioTracks().some((t) => t.readyState === 'live')) {
-          stream = prewarmed;
+          rawStream = prewarmed;
         } else {
           prewarmed?.getTracks().forEach((t) => t.stop());
-          stream = await navigator.mediaDevices.getUserMedia({ audio: AUDIO_CONSTRAINTS, video: false });
+          rawStream = await navigator.mediaDevices.getUserMedia({ audio: AUDIO_CONSTRAINTS, video: false });
         }
 
-        // Bail out cleanly if the call ended/changed or switched to demo while awaiting mic permission.
         const latest = phaseRef.current;
         if (!latest || latest.session.id !== sessionId || latest.phase === 'ended' || latest.isDemo) {
-          stream.getTracks().forEach((t) => t.stop());
+          rawStream.getTracks().forEach((t) => t.stop());
           return null;
         }
-        // Re-check in case another PC was created concurrently.
         if (pcRef.current && pcRef.current.connectionState !== 'closed') {
-          stream.getTracks().forEach((t) => t.stop());
+          rawStream.getTracks().forEach((t) => t.stop());
           return pcRef.current;
         }
 
-        stream.getAudioTracks().forEach((t) => {
+        rawStreamRef.current = rawStream;
+
+        let outboundStream = rawStream;
+        if (voiceMaskRef.current) {
+          const masked = createMaskedVoiceStream(rawStream);
+          outboundStream = masked.stream;
+          maskCleanupRef.current = masked.stop;
+        }
+
+        outboundStream.getAudioTracks().forEach((t) => {
           t.enabled = !isMutedRef.current;
         });
-        localStreamRef.current = stream;
-        localMonitorRef.current = createStreamLevelMonitor(stream);
+        rawStream.getAudioTracks().forEach((t) => {
+          t.enabled = !isMutedRef.current;
+        });
+        localStreamRef.current = outboundStream;
+        localMonitorRef.current = createStreamLevelMonitor(rawStream);
 
-        const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+        const iceServers = await getIceServers();
+        const latestAfterIce = phaseRef.current;
+        if (!latestAfterIce || latestAfterIce.session.id !== sessionId || latestAfterIce.phase === 'ended') {
+          rawStream.getTracks().forEach((t) => t.stop());
+          maskCleanupRef.current?.();
+          maskCleanupRef.current = null;
+          return null;
+        }
+
+        const pc = new RTCPeerConnection({ iceServers });
         pcRef.current = pc;
 
-        // Two-way audio: our mic goes out; theirs comes back via ontrack.
-        stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+        if (isCaller) {
+          const dc = pc.createDataChannel('voxa-chat', { ordered: true });
+          attachDataChannel(dc);
+        } else {
+          pc.ondatachannel = (ev) => {
+            attachDataChannel(ev.channel);
+          };
+        }
 
-        // Remote audio playback element, attached to the DOM (some engines
-        // refuse to play detached elements) and removed on cleanup.
+        outboundStream.getTracks().forEach((track) => pc.addTrack(track, outboundStream));
+
         const audio = document.createElement('audio');
         audio.autoplay = true;
         audio.muted = false;
@@ -336,7 +430,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
           const remoteStream = event.streams[0] ?? new MediaStream([event.track]);
           if (audio.srcObject !== remoteStream) {
             audio.srcObject = remoteStream;
-            remoteStreamRef.current = remoteStream;
             remoteMonitorRef.current?.stop();
             remoteMonitorRef.current = createStreamLevelMonitor(remoteStream);
           }
@@ -384,7 +477,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
             }
             markConnected();
           } else if (pc.iceConnectionState === 'disconnected' && phaseRef.current?.role === 'caller') {
-            // Brief Wi-Fi/4G switch recovery via ICE restart.
             if (iceRestartTimerRef.current === null) {
               iceRestartTimerRef.current = window.setTimeout(() => {
                 iceRestartTimerRef.current = null;
@@ -419,7 +511,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [cleanupMedia]
+    [attachDataChannel, cleanupMedia, getIceServers]
   );
 
   const startCall = useCallback(
@@ -465,7 +557,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
     acceptingForRef.current = current.session.id;
 
     try {
-      // Acquire and keep the mic stream alive so onOffer reuses it immediately without a second prompt.
       const stream = await acquireMicrophone();
       const latest = phaseRef.current;
       if (!latest || latest.session.id !== current.session.id || latest.phase === 'ended') {
@@ -549,7 +640,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         );
       }
     } catch {
-      // Ignore requeue errors; user can retry manually from Random Talk.
+      /* ignore */
     }
   }, [cleanupMedia, clearEndTimer, startCall]);
 
@@ -577,7 +668,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const requestStayConnected = useCallback(async () => {
     const targetId = lastEndedRef.current?.id;
     if (!targetId) return;
-    clearEndTimer(); // Keep post-call screen open while waiting/connecting
+    clearEndTimer();
     try {
       const res = await api<{
         status: 'WAITING_FOR_PEER' | 'CONNECTED';
@@ -595,19 +686,52 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [clearEndTimer]);
 
   const toggleMute = useCallback(() => {
-    const stream = localStreamRef.current;
-    if (stream) {
-      const enabled = stream.getAudioTracks()[0]?.enabled ?? !isMutedRef.current;
-      stream.getAudioTracks().forEach((t) => (t.enabled = !enabled));
-      setIsMuted(enabled);
-      socket.emit('call:mute-state', { callSessionId: phaseRef.current?.session.id, isMuted: enabled });
-    } else {
-      setIsMuted((m) => {
-        socket.emit('call:mute-state', { callSessionId: phaseRef.current?.session.id, isMuted: !m });
-        return !m;
-      });
-    }
+    const nextMuted = !isMutedRef.current;
+    rawStreamRef.current?.getAudioTracks().forEach((t) => (t.enabled = !nextMuted));
+    localStreamRef.current?.getAudioTracks().forEach((t) => (t.enabled = !nextMuted));
+    setIsMuted(nextMuted);
+    socket.emit('call:mute-state', { callSessionId: phaseRef.current?.session.id, isMuted: nextMuted });
   }, []);
+
+  const sendChatMessage = useCallback((rawText: string) => {
+    const current = phaseRef.current;
+    const text = rawText.trim().slice(0, 500);
+    if (!current || !text) return;
+
+    const msg = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, text, at: Date.now() };
+    setChatMessages((prev) => [...prev.slice(-99), { ...msg, sender: 'me' }]);
+
+    const dc = dataChannelRef.current;
+    if (dc && dc.readyState === 'open') {
+      try {
+        dc.send(JSON.stringify({ type: 'chat', ...msg }));
+        return;
+      } catch {
+        /* fallback to socket */
+      }
+    }
+    socket.emit('call:chat', { callSessionId: current.session.id, ...msg });
+  }, []);
+
+  const sendReaction = useCallback(
+    (emoji: string) => {
+      const current = phaseRef.current;
+      if (!current || !emoji) return;
+      pushReaction(emoji, 'me');
+
+      const dc = dataChannelRef.current;
+      if (dc && dc.readyState === 'open') {
+        try {
+          dc.send(JSON.stringify({ type: 'reaction', emoji }));
+          return;
+        } catch {
+          /* fallback to socket */
+        }
+      }
+      socket.emit('call:reaction', { callSessionId: current.session.id, emoji });
+    },
+    [pushReaction]
+  );
 
   // ---------- Signaling listeners ----------
   useEffect(() => {
@@ -652,7 +776,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       if (negotiatedForRef.current === current.session.id) return;
 
       try {
-        const pc = await createPeerConnection(current.session.id);
+        const pc = await createPeerConnection(current.session.id, true);
         const latest = phaseRef.current;
         if (!pc || !latest || latest.session.id !== current.session.id || latest.isDemo || latest.phase === 'ended') {
           return;
@@ -709,7 +833,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       if (!data.renegotiate && negotiatedForRef.current === current.session.id) return;
 
       try {
-        const pc = await createPeerConnection(current.session.id);
+        const pc = await createPeerConnection(current.session.id, false);
         const latest = phaseRef.current;
         if (!pc || !latest || latest.session.id !== current.session.id || latest.isDemo || latest.phase === 'ended') {
           return;
@@ -844,6 +968,18 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }
     };
 
+    const onSocketChat = (payload: unknown) => {
+      const data = payload as { callSessionId: string; id: string; text: string; at: number };
+      if (phaseRef.current?.session.id !== data.callSessionId || !data.text) return;
+      setChatMessages((prev) => [...prev.slice(-99), { id: data.id, sender: 'peer', text: data.text, at: data.at }]);
+    };
+
+    const onSocketReaction = (payload: unknown) => {
+      const data = payload as { callSessionId: string; emoji: string };
+      if (phaseRef.current?.session.id !== data.callSessionId || !data.emoji) return;
+      pushReaction(data.emoji, 'peer');
+    };
+
     socket.on('call:incoming', onIncoming as never);
     socket.on('call:accepted', onAccepted as never);
     socket.on('call:demo-mode', onDemoMode as never);
@@ -856,6 +992,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
     socket.on('call:declined', onDeclined as never);
     socket.on('call:stay-connected-pending', onStayPending as never);
     socket.on('call:stay-connected-matched', onStayMatched as never);
+    socket.on('call:chat', onSocketChat as never);
+    socket.on('call:reaction', onSocketReaction as never);
 
     const onSyntheticIncoming = (event: Event) => {
       const detail = (event as CustomEvent<{ session: CallSession; fromName: string }>).detail;
@@ -886,9 +1024,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
       socket.off('call:declined', onDeclined as never);
       socket.off('call:stay-connected-pending', onStayPending as never);
       socket.off('call:stay-connected-matched', onStayMatched as never);
+      socket.off('call:chat', onSocketChat as never);
+      socket.off('call:reaction', onSocketReaction as never);
       window.removeEventListener('voxa:incoming-call', onSyntheticIncoming);
     };
-  }, [user, createPeerConnection, teardown, cleanupMedia, clearEndTimer, scheduleClearEndedCall]);
+  }, [user, createPeerConnection, teardown, cleanupMedia, clearEndTimer, scheduleClearEndedCall, pushReaction]);
 
   // 30-second ring timeout for unanswered calls.
   useEffect(() => {
@@ -976,7 +1116,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
         setCallQuality({ rttMs, jitterMs, packetLossPct, candidateType, rating });
       } catch {
-        /* ignore getStats failures */
+        /* ignore */
       }
     };
 
@@ -1014,7 +1154,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
     };
   }, [call?.phase, call?.peerName, call?.session.id]);
 
-  // If browser autoplay blocked remote audio, retry on the next user interaction.
   useEffect(() => {
     if (!audioBlocked) return;
     const retry = () => resumeAudio();
@@ -1026,12 +1165,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
     };
   }, [audioBlocked, resumeAudio]);
 
-  // Warm up the socket connection whenever the provider mounts.
   useEffect(() => {
     if (user) getSocket();
   }, [user]);
 
-  // Demo calls auto-activate after the accept handshake completes.
   useEffect(() => {
     if (call?.phase === 'connecting' && call.isDemo) {
       const t = window.setTimeout(() => {
@@ -1063,6 +1200,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
     dismissEndedPrompt,
     stayConnected,
     requestStayConnected,
+    chatMessages,
+    sendChatMessage,
+    reactions,
+    sendReaction,
+    voiceMaskEnabled,
+    setVoiceMaskEnabled,
   };
 
   return <CallContext.Provider value={value}>{children}</CallContext.Provider>;

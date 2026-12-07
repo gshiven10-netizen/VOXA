@@ -628,3 +628,101 @@ describe('Readiness, telemetry, and repeated-report escalation', () => {
     expect(match.severity).toBe('HIGH');
   });
 });
+
+describe('ICE servers, Audio Circles, Contact Chat, Moods & WebRTC Analytics', () => {
+  it('returns ICE servers and standing Audio Circles', async () => {
+    const ice = await request(app)
+      .get('/api/v1/calls/ice-servers')
+      .set('Authorization', `Bearer ${memberToken}`);
+    expect(ice.status).toBe(200);
+    expect(Array.isArray(ice.body.data.iceServers)).toBe(true);
+    expect(ice.body.data.iceServers.length).toBeGreaterThanOrEqual(1);
+
+    const circles = await request(app)
+      .get('/api/v1/calls/circles')
+      .set('Authorization', `Bearer ${memberToken}`);
+    expect(circles.status).toBe(200);
+    expect(Array.isArray(circles.body.data.items)).toBe(true);
+    expect(circles.body.data.items.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('persists direct chat messages between accepted contacts and blocks outsiders', async () => {
+    const alice = await request(app).post('/api/v1/auth/register').send({
+      email: `alice.chat.${Date.now()}@example.com`,
+      password: 'Password@123',
+      displayName: 'Alice Chat',
+      role: 'MEMBER',
+    });
+    const bob = await request(app).post('/api/v1/auth/register').send({
+      email: `bob.chat.${Date.now()}@example.com`,
+      password: 'Password@123',
+      displayName: 'Bob Chat',
+      role: 'MEMBER',
+    });
+    const aliceToken = alice.body.data.token as string;
+    const bobToken = bob.body.data.token as string;
+    const bobVoxaId = bob.body.data.user.voxaId as string;
+
+    const reqConn = await request(app)
+      .post('/api/v1/users/connections')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .send({ voxaId: bobVoxaId });
+    expect(reqConn.status).toBe(201);
+    const connectionId = reqConn.body.data.connection.id as string;
+
+    const accept = await request(app)
+      .put(`/api/v1/users/connections/${connectionId}`)
+      .set('Authorization', `Bearer ${bobToken}`)
+      .send({ action: 'ACCEPT' });
+    expect(accept.status).toBe(200);
+
+    const sent = await request(app)
+      .post(`/api/v1/users/connections/${connectionId}/messages`)
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .send({ text: 'Hey Bob, free for a quiet voice chat?' });
+    expect(sent.status).toBe(201);
+    expect(sent.body.data.message.text).toBe('Hey Bob, free for a quiet voice chat?');
+
+    const history = await request(app)
+      .get(`/api/v1/users/connections/${connectionId}/messages`)
+      .set('Authorization', `Bearer ${bobToken}`);
+    expect(history.status).toBe(200);
+    expect(history.body.data.items).toHaveLength(1);
+    expect(history.body.data.items[0].text).toBe('Hey Bob, free for a quiet voice chat?');
+
+    const forbidden = await request(app)
+      .get(`/api/v1/users/connections/${connectionId}/messages`)
+      .set('Authorization', `Bearer ${member2Token}`);
+    expect(forbidden.status).toBe(403);
+  });
+
+  it('records before/after mood check-ins and includes moodSummary + webrtc analytics', async () => {
+    const before = await request(app)
+      .post('/api/v1/users/mood')
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({ phase: 'BEFORE', mood: 'Anxious', score: 2 });
+    expect(before.status).toBe(201);
+
+    const after = await request(app)
+      .post('/api/v1/users/mood')
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({ phase: 'AFTER', mood: 'Much lighter', score: 5 });
+    expect(after.status).toBe(201);
+
+    const dash = await request(app)
+      .get('/api/v1/users/me/dashboard')
+      .set('Authorization', `Bearer ${memberToken}`);
+    expect(dash.status).toBe(200);
+    expect(dash.body.data.moodSummary.totalCheckins).toBeGreaterThanOrEqual(2);
+    expect(dash.body.data.moodSummary.feltLighterCount).toBeGreaterThanOrEqual(1);
+    expect(dash.body.data.moodSummary.latestMood).toBe('Much lighter');
+
+    const overview = await request(app)
+      .get('/api/v1/admin/overview')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(overview.status).toBe(200);
+    expect(overview.body.data.webrtc).toBeTruthy();
+    expect(overview.body.data.webrtc.measuredCalls).toBeGreaterThanOrEqual(1);
+    expect(overview.body.data.webrtc.ratingBreakdown.good).toBeGreaterThanOrEqual(1);
+  });
+});

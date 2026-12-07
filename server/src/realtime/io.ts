@@ -10,6 +10,53 @@ let io: Server | null = null;
 // userId -> set of connected socket ids (multi-device support)
 const onlineUsers = new Map<string, Set<string>>();
 
+export interface CircleParticipant {
+  socketId: string;
+  userId: string;
+  alias: string;
+  isMuted: boolean;
+  handRaised: boolean;
+}
+
+export interface AudioCircleRoom {
+  id: string;
+  title: string;
+  topic: string;
+  isStanding: boolean;
+  maxParticipants: number;
+  participants: Map<string, CircleParticipant>;
+}
+
+const audioCircles = new Map<string, AudioCircleRoom>([
+  [
+    'late-night-study',
+    { id: 'late-night-study', title: 'Late-Night Study & Co-Work', topic: 'Study & Focus', isStanding: true, maxParticipants: 6, participants: new Map() },
+  ],
+  [
+    'career-vent',
+    { id: 'career-vent', title: 'Career & Placement Vent', topic: 'Career Stress', isStanding: true, maxParticipants: 6, participants: new Map() },
+  ],
+  [
+    'music-chill',
+    { id: 'music-chill', title: 'Music, Stories & Chill', topic: 'Music & Books', isStanding: true, maxParticipants: 6, participants: new Map() },
+  ],
+  [
+    'calm-hangout',
+    { id: 'calm-hangout', title: 'Calm Evening Hangout', topic: 'General Empathy', isStanding: true, maxParticipants: 6, participants: new Map() },
+  ],
+]);
+
+export function listAudioCircles() {
+  return Array.from(audioCircles.values()).map((r) => ({
+    id: r.id,
+    title: r.title,
+    topic: r.topic,
+    isStanding: r.isStanding,
+    maxParticipants: r.maxParticipants,
+    participantCount: r.participants.size,
+  }));
+}
+
 export function isUserOnline(userId: string): boolean {
   const sockets = onlineUsers.get(userId);
   return !!sockets && sockets.size > 0;
@@ -79,6 +126,17 @@ export function initSocketServer(httpServer: HttpServer): Server {
     onlineUsers.set(user.id, sockets);
 
     socket.on('disconnect', () => {
+      // Remove from any Audio Circle room first
+      for (const [roomId, room] of audioCircles) {
+        if (room.participants.delete(socket.id)) {
+          socket.to(`circle:${roomId}`).emit('circle:peer-left', { socketId: socket.id, roomId });
+          if (!room.isStanding && room.participants.size === 0) {
+            audioCircles.delete(roomId);
+          }
+          io?.emit('circles:updated', listAudioCircles());
+        }
+      }
+
       const set = onlineUsers.get(user.id);
       if (set) {
         set.delete(socket.id);
@@ -118,6 +176,7 @@ export function initSocketServer(httpServer: HttpServer): Server {
     });
 
     registerCallHandlers(socket);
+    registerCircleHandlers(socket);
   });
 
   return io;
@@ -378,5 +437,180 @@ function registerCallHandlers(socket: Socket) {
     } catch {
       /* ignore */
     }
+  });
+
+  // Ephemeral in-call text chat fallback (relayed only, never persisted)
+  socket.on('call:chat', async (data: { callSessionId: string; id: string; text: string; at: number }) => {
+    try {
+      if (!allowEvent('call:chat', 30)) return;
+      const session = await loadAuthorizedSession(data?.callSessionId);
+      if (!session || typeof data?.text !== 'string') return;
+      const text = data.text.trim().slice(0, 500);
+      if (!text) return;
+      emitToUser(otherUserId(session), 'call:chat', {
+        callSessionId: session.id,
+        id: String(data.id ?? Date.now()),
+        text,
+        at: typeof data.at === 'number' ? data.at : Date.now(),
+      });
+    } catch {
+      /* ignore */
+    }
+  });
+
+  socket.on('call:reaction', async (data: { callSessionId: string; emoji: string }) => {
+    try {
+      if (!allowEvent('call:reaction', 30)) return;
+      const session = await loadAuthorizedSession(data?.callSessionId);
+      if (!session || typeof data?.emoji !== 'string') return;
+      const emoji = data.emoji.slice(0, 8);
+      emitToUser(otherUserId(session), 'call:reaction', {
+        callSessionId: session.id,
+        emoji,
+      });
+    } catch {
+      /* ignore */
+    }
+  });
+}
+
+/**
+ * Group Audio Circles: 3-6 person topic rooms with WebRTC mesh signaling and live room chat.
+ */
+function registerCircleHandlers(socket: Socket) {
+  const user = socket.data.user as SocketUserData;
+
+  const leaveAllCircles = () => {
+    for (const [roomId, room] of audioCircles) {
+      if (room.participants.delete(socket.id)) {
+        socket.leave(`circle:${roomId}`);
+        socket.to(`circle:${roomId}`).emit('circle:peer-left', { socketId: socket.id, roomId });
+        if (!room.isStanding && room.participants.size === 0) {
+          audioCircles.delete(roomId);
+        }
+      }
+    }
+    io?.emit('circles:updated', listAudioCircles());
+  };
+
+  socket.on('circle:join', async (data: { roomId?: string; title?: string; topic?: string; alias?: string }) => {
+    try {
+      leaveAllCircles();
+
+      let roomId = typeof data?.roomId === 'string' ? data.roomId.trim() : '';
+      if (!roomId || !audioCircles.has(roomId)) {
+        if (!data?.title || typeof data.title !== 'string') {
+          socket.emit('circle:error', { message: 'Room not found.' });
+          return;
+        }
+        roomId = `room-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        audioCircles.set(roomId, {
+          id: roomId,
+          title: data.title.trim().slice(0, 60),
+          topic: (data.topic?.trim() || 'Open Chat').slice(0, 32),
+          isStanding: false,
+          maxParticipants: 6,
+          participants: new Map(),
+        });
+      }
+
+      const room = audioCircles.get(roomId)!;
+      if (room.participants.size >= room.maxParticipants) {
+        socket.emit('circle:error', { message: 'This Audio Circle is currently full (max 6).' });
+        return;
+      }
+
+      const profile = await prisma.userProfile.findUnique({
+        where: { userId: user.id },
+        select: { anonymousName: true },
+      });
+      const alias =
+        (typeof data?.alias === 'string' && data.alias.trim().slice(0, 24)) ||
+        profile?.anonymousName ||
+        `Peer_${user.id.slice(0, 4)}`;
+
+      const existingPeers = Array.from(room.participants.values());
+      const me: CircleParticipant = {
+        socketId: socket.id,
+        userId: user.id,
+        alias,
+        isMuted: false,
+        handRaised: false,
+      };
+      room.participants.set(socket.id, me);
+      socket.join(`circle:${roomId}`);
+
+      socket.emit('circle:joined', {
+        room: {
+          id: room.id,
+          title: room.title,
+          topic: room.topic,
+          maxParticipants: room.maxParticipants,
+        },
+        selfSocketId: socket.id,
+        peers: existingPeers,
+      });
+
+      socket.to(`circle:${roomId}`).emit('circle:peer-joined', { roomId, peer: me });
+      io?.emit('circles:updated', listAudioCircles());
+    } catch {
+      socket.emit('circle:error', { message: 'Could not join Audio Circle.' });
+    }
+  });
+
+  socket.on('circle:leave', () => {
+    leaveAllCircles();
+  });
+
+  socket.on('circle:signal', (data: { toSocketId: string; roomId: string; description?: unknown; candidate?: unknown }) => {
+    if (!data?.toSocketId || !data?.roomId) return;
+    const room = audioCircles.get(data.roomId);
+    if (!room || !room.participants.has(socket.id) || !room.participants.has(data.toSocketId)) return;
+    io?.to(data.toSocketId).emit('circle:signal', {
+      fromSocketId: socket.id,
+      roomId: data.roomId,
+      description: data.description,
+      candidate: data.candidate,
+    });
+  });
+
+  socket.on('circle:mute-state', (data: { roomId: string; isMuted: boolean }) => {
+    const room = audioCircles.get(data?.roomId);
+    const p = room?.participants.get(socket.id);
+    if (!room || !p) return;
+    p.isMuted = !!data.isMuted;
+    socket.to(`circle:${room.id}`).emit('circle:peer-state', {
+      socketId: socket.id,
+      isMuted: p.isMuted,
+      handRaised: p.handRaised,
+    });
+  });
+
+  socket.on('circle:hand-raise', (data: { roomId: string; handRaised: boolean }) => {
+    const room = audioCircles.get(data?.roomId);
+    const p = room?.participants.get(socket.id);
+    if (!room || !p) return;
+    p.handRaised = !!data.handRaised;
+    socket.to(`circle:${room.id}`).emit('circle:peer-state', {
+      socketId: socket.id,
+      isMuted: p.isMuted,
+      handRaised: p.handRaised,
+    });
+  });
+
+  socket.on('circle:chat', (data: { roomId: string; text: string }) => {
+    const room = audioCircles.get(data?.roomId);
+    const p = room?.participants.get(socket.id);
+    if (!room || !p || typeof data?.text !== 'string') return;
+    const text = data.text.trim().slice(0, 400);
+    if (!text) return;
+    io?.to(`circle:${room.id}`).emit('circle:chat', {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      roomId: room.id,
+      senderSocketId: socket.id,
+      alias: p.alias,
+      text,
+      at: Date.now(),
+    });
   });
 }

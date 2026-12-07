@@ -1,15 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Shuffle, ShieldCheck, Sparkles, X, Clock, Plus, Radio, BellRing } from 'lucide-react';
+import { Shuffle, ShieldCheck, Shield, Sparkles, X, Clock, Plus, Radio, BellRing, Smile } from 'lucide-react';
 import { api } from '@/lib/api';
 import { socket } from '@/lib/socket';
 import { useAuth } from '@/hooks/useAuth';
 import { useCall } from '@/hooks/useCall';
 import { useToast } from '@/hooks/useToast';
 import { Button, Card, Field, Input, Select } from '@/components/ui';
+import { MicTestWidget } from '@/components/call/MicTestWidget';
 import { cn } from '@/lib/utils';
 import type { AnonymousPeerSummary, CallSession } from '@/types';
+
+const BEFORE_MOODS = [
+  { label: 'Overwhelmed', score: 1, emoji: '🌧️' },
+  { label: 'Anxious', score: 2, emoji: '🌊' },
+  { label: 'Low', score: 2, emoji: '🌙' },
+  { label: 'Neutral', score: 3, emoji: '☁️' },
+  { label: 'Hopeful', score: 4, emoji: '🌤️' },
+  { label: 'Calm', score: 5, emoji: '🌿' },
+];
 
 const SUGGESTED_LIKES = [
   'Music',
@@ -26,13 +36,14 @@ const SUGGESTED_LIKES = [
 
 export default function RandomTalkPage() {
   const { user, refresh } = useAuth();
-  const { call, startCall } = useCall();
+  const { call, startCall, voiceMaskEnabled, setVoiceMaskEnabled } = useCall();
   const { toast } = useToast();
 
   const [alias, setAlias] = useState(user?.profile?.anonymousName ?? '');
   const [likes, setLikes] = useState<string[]>(user?.profile?.preferredTopics ?? []);
   const [customLike, setCustomLike] = useState('');
   const [language, setLanguage] = useState('Any');
+  const [beforeMood, setBeforeMood] = useState<(typeof BEFORE_MOODS)[number] | null>(null);
   const [waitingRequestId, setWaitingRequestId] = useState<string | null>(null);
   const [waitedSeconds, setWaitedSeconds] = useState(0);
   const [submitting, setSubmitting] = useState(false);
@@ -84,6 +95,12 @@ export default function RandomTalkPage() {
   const requestRandomMatch = async (excludeUserId?: string, allowAnyLanguage = false) => {
     setSubmitting(true);
     try {
+      if (!excludeUserId && beforeMood) {
+        void api('/api/v1/users/mood', {
+          method: 'POST',
+          body: { phase: 'BEFORE', mood: beforeMood.label, score: beforeMood.score },
+        }).catch(() => undefined);
+      }
       await api('/api/v1/users/me', {
         method: 'PUT',
         body: {
@@ -324,6 +341,49 @@ export default function RandomTalkPage() {
                   Add
                 </Button>
               </div>
+            </div>
+
+            <div>
+              <p className="label-base flex items-center gap-1.5">
+                <Smile size={14} className="text-teal-600" /> How are you feeling right now? (optional)
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {BEFORE_MOODS.map((m) => {
+                  const active = beforeMood?.label === m.label;
+                  return (
+                    <button
+                      key={m.label}
+                      type="button"
+                      onClick={() => setBeforeMood(active ? null : m)}
+                      aria-pressed={active}
+                      className={cn(
+                        'rounded-full border px-3 py-1.5 text-xs font-medium transition-colors',
+                        active
+                          ? 'border-teal-600 bg-teal-50 text-teal-700'
+                          : 'border-ink-900/12 bg-white text-ink-600 hover:border-teal-500/40',
+                      )}
+                    >
+                      {m.emoji} {m.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-ink-900/10 bg-cream-50 px-4 py-2.5 text-sm text-ink-800">
+                <span className="flex items-center gap-2 font-medium">
+                  <Shield size={15} className="text-teal-600" />
+                  Mask my voice (tone shift privacy filter)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={voiceMaskEnabled}
+                  onChange={(e) => setVoiceMaskEnabled(e.target.checked)}
+                  className="h-4 w-4 accent-teal-600"
+                />
+              </label>
+              <MicTestWidget />
             </div>
 
             <div className="border-t border-ink-900/8 pt-4">

@@ -186,4 +186,90 @@ describe('Socket.IO WebRTC call signaling', () => {
       hostSocket.disconnect();
     }
   });
+
+  it('relays ephemeral call chat & reactions to call peer only', async () => {
+    const callerSocket = await connectClient(callerToken);
+    const hostSocket = await connectClient(hostToken);
+
+    try {
+      const init = await request(app)
+        .post('/api/v1/calls/initiate')
+        .set('Authorization', `Bearer ${callerToken}`)
+        .send({ hostId: hostUserId, sessionType: 'PEER_SUPPORT' });
+      const callSessionId = init.body.data.id as string;
+
+      const chatPromise = waitForEvent<{ callSessionId: string; id: string; text: string }>(
+        hostSocket,
+        'call:chat'
+      );
+      callerSocket.emit('call:chat', {
+        callSessionId,
+        id: 'msg-1',
+        text: 'Can you hear me okay?',
+        at: Date.now(),
+      });
+      const chat = await chatPromise;
+      expect(chat.callSessionId).toBe(callSessionId);
+      expect(chat.text).toBe('Can you hear me okay?');
+
+      const reactPromise = waitForEvent<{ callSessionId: string; emoji: string }>(
+        callerSocket,
+        'call:reaction'
+      );
+      hostSocket.emit('call:reaction', { callSessionId, emoji: '❤️' });
+      const reaction = await reactPromise;
+      expect(reaction.emoji).toBe('❤️');
+    } finally {
+      callerSocket.disconnect();
+      hostSocket.disconnect();
+    }
+  });
+
+  it('supports joining, chatting, and leaving Audio Circles', async () => {
+    const peerA = await connectClient(callerToken);
+    const peerB = await connectClient(hostToken);
+
+    try {
+      const joinedAPromise = waitForEvent<{ room: { id: string }; selfSocketId: string }>(
+        peerA,
+        'circle:joined'
+      );
+      peerA.emit('circle:join', { roomId: 'late-night-study', alias: 'Quiet Owl' });
+      const joinedA = await joinedAPromise;
+      expect(joinedA.room.id).toBe('late-night-study');
+
+      const peerJoinedPromise = waitForEvent<{ roomId: string; peer: { socketId: string; alias: string } }>(
+        peerA,
+        'circle:peer-joined'
+      );
+      const joinedBPromise = waitForEvent<{ room: { id: string }; peers: { socketId: string }[] }>(
+        peerB,
+        'circle:joined'
+      );
+      peerB.emit('circle:join', { roomId: 'late-night-study', alias: 'Night Spark' });
+      const [peerJoined, joinedB] = await Promise.all([peerJoinedPromise, joinedBPromise]);
+      expect(peerJoined.peer.alias).toBe('Night Spark');
+      expect(joinedB.peers).toHaveLength(1);
+
+      const chatPromise = waitForEvent<{ roomId: string; alias: string; text: string }>(
+        peerB,
+        'circle:chat'
+      );
+      peerA.emit('circle:chat', { roomId: 'late-night-study', text: 'Good luck studying tonight!' });
+      const roomChat = await chatPromise;
+      expect(roomChat.alias).toBe('Quiet Owl');
+      expect(roomChat.text).toBe('Good luck studying tonight!');
+
+      const leftPromise = waitForEvent<{ socketId: string; roomId: string }>(
+        peerA,
+        'circle:peer-left'
+      );
+      peerB.emit('circle:leave');
+      const left = await leftPromise;
+      expect(left.roomId).toBe('late-night-study');
+    } finally {
+      peerA.disconnect();
+      peerB.disconnect();
+    }
+  });
 });
