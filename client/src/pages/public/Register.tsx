@@ -1,4 +1,4 @@
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -56,9 +56,13 @@ const roleOptions = [
 ];
 
 export default function RegisterPage() {
-  const { register: registerUser } = useAuth();
+  const { user, loading, register: registerUser } = useAuth();
   const navigate = useNavigate();
   const [serverError, setServerError] = useState<string | null>(null);
+
+  if (!loading && user) {
+    return <Navigate to={user.role === 'ADMIN' ? '/admin' : '/dashboard'} replace />;
+  }
 
   const {
     register,

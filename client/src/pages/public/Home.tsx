@@ -1,5 +1,6 @@
-import { Link } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
+import { useAuth } from '@/hooks/useAuth';
 import {
   ArrowRight,
   Ear,
@@ -179,6 +180,7 @@ function FeaturedPersonCard({ person, kind }: { person: PersonCard; kind: 'liste
 }
 
 export default function HomePage() {
+  const { user, loading } = useAuth();
   const { data: listeners } = useQuery({
     queryKey: ['public', 'featured-listeners'],
     queryFn: () => api<{ items: PersonCard[] }>('/api/v1/listeners?pageSize=2'),
@@ -191,6 +193,10 @@ export default function HomePage() {
     queryKey: ['public', 'categories'],
     queryFn: () => api<SupportCategory[]>('/api/v1/categories'),
   });
+
+  if (!loading && user) {
+    return <Navigate to={user.role === 'ADMIN' ? '/admin' : '/dashboard'} replace />;
+  }
 
   return (
     <>

@@ -15,7 +15,7 @@ export const generateToken = (user: { id: string; email: string; role: Role }): 
       role: user.role,
     },
     JWT_SECRET,
-    { expiresIn: '7d' }
+    { expiresIn: '90d' }
   );
 };
 

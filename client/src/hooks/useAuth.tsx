@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
-import { api, getToken, setToken } from '@/lib/api';
+import { ApiError, api, getToken, setToken } from '@/lib/api';
 import { disconnectSocket } from '@/lib/socket';
 import type { AuthUser } from '@/types';
 
@@ -28,24 +28,74 @@ export interface RegisterInput {
   specializations?: string[];
 }
 
+const USER_CACHE_KEY = 'voxa_user';
+
+function readCachedUser(): AuthUser | null {
+  try {
+    const raw = sessionStorage.getItem(USER_CACHE_KEY) || localStorage.getItem(USER_CACHE_KEY);
+    return raw ? (JSON.parse(raw) as AuthUser) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedUser(u: AuthUser | null) {
+  if (u) {
+    const encoded = JSON.stringify(u);
+    sessionStorage.setItem(USER_CACHE_KEY, encoded);
+    localStorage.setItem(USER_CACHE_KEY, encoded);
+  } else {
+    sessionStorage.removeItem(USER_CACHE_KEY);
+    localStorage.removeItem(USER_CACHE_KEY);
+  }
+}
+
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<AuthUser | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [user, setUser] = useState<AuthUser | null>(() => (getToken() ? readCachedUser() : null));
+  const [loading, setLoading] = useState<boolean>(() => !!getToken() && !readCachedUser());
 
   const refresh = useCallback(async () => {
-    if (!getToken()) {
+    const tok = getToken();
+    if (!tok) {
+      writeCachedUser(null);
       setUser(null);
       setLoading(false);
       return;
     }
+
+    const attempt = async () => api<{ token?: string; user: AuthUser }>('/api/v1/auth/me');
+
     try {
-      const data = await api<{ user: AuthUser }>('/api/v1/auth/me');
+      const data = await attempt();
+      if (data.token) setToken(data.token);
+      writeCachedUser(data.user);
       setUser(data.user);
-    } catch {
-      setToken(null);
-      setUser(null);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setToken(null);
+        writeCachedUser(null);
+        setUser(null);
+      } else {
+        // Render cold-start or temporary offline network: keep user signed in and retry once.
+        window.setTimeout(() => {
+          if (!getToken()) return;
+          void attempt()
+            .then((data) => {
+              if (data.token) setToken(data.token);
+              writeCachedUser(data.user);
+              setUser(data.user);
+            })
+            .catch((retryErr) => {
+              if (retryErr instanceof ApiError && retryErr.status === 401) {
+                setToken(null);
+                writeCachedUser(null);
+                setUser(null);
+              }
+            });
+        }, 2000);
+      }
     } finally {
       setLoading(false);
     }
@@ -62,6 +112,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
     disconnectSocket();
     setToken(data.token);
+    writeCachedUser(data.user);
     setUser(data.user);
     return data.user;
   }, []);
@@ -73,6 +124,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
     disconnectSocket();
     setToken(data.token);
+    writeCachedUser(data.user);
     setUser(data.user);
     return data.user;
   }, []);
@@ -80,6 +132,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(() => {
     disconnectSocket();
     setToken(null);
+    writeCachedUser(null);
     setUser(null);
     window.location.href = '/';
   }, []);

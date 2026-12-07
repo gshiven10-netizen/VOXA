@@ -1,6 +1,7 @@
 import { Link, NavLink, Outlet } from 'react-router-dom';
 import { useState } from 'react';
 import { AudioWaveform, Menu, X, Phone } from 'lucide-react';
+import { useAuth } from '@/hooks/useAuth';
 import { cn } from '@/lib/utils';
 
 const navLinks = [
@@ -25,6 +26,8 @@ export function Logo({ dark }: { dark?: boolean }) {
 
 export function PublicLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const { user } = useAuth();
+  const appDest = user?.role === 'ADMIN' ? '/admin' : '/dashboard';
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -48,15 +51,26 @@ export function PublicLayout() {
             ))}
           </nav>
           <div className="hidden items-center gap-2 md:flex">
-            <Link to="/login" className="rounded-xl px-4 py-2 text-sm font-medium text-ink-700 hover:bg-ink-900/5">
-              Log in
-            </Link>
-            <Link
-              to="/register"
-              className="rounded-xl bg-teal-600 px-4 py-2 text-sm font-medium text-white shadow-soft transition-colors hover:bg-teal-700"
-            >
-              Get Started
-            </Link>
+            {user ? (
+              <Link
+                to={appDest}
+                className="rounded-xl bg-teal-600 px-4 py-2 text-sm font-medium text-white shadow-soft transition-colors hover:bg-teal-700"
+              >
+                Open VOXA
+              </Link>
+            ) : (
+              <>
+                <Link to="/login" className="rounded-xl px-4 py-2 text-sm font-medium text-ink-700 hover:bg-ink-900/5">
+                  Log in
+                </Link>
+                <Link
+                  to="/register"
+                  className="rounded-xl bg-teal-600 px-4 py-2 text-sm font-medium text-white shadow-soft transition-colors hover:bg-teal-700"
+                >
+                  Get Started
+                </Link>
+              </>
+            )}
           </div>
           <button className="rounded-lg p-2 text-ink-700 md:hidden" onClick={() => setMobileOpen((o) => !o)} aria-label="Toggle menu" aria-expanded={mobileOpen}>
             {mobileOpen ? <X size={22} /> : <Menu size={22} />}
@@ -70,12 +84,20 @@ export function PublicLayout() {
               </Link>
             ))}
             <div className="mt-2 flex gap-2 border-t border-ink-900/8 pt-3">
-              <Link to="/login" className="flex-1 rounded-xl border border-ink-900/15 px-4 py-2.5 text-center text-sm font-medium">
-                Log in
-              </Link>
-              <Link to="/register" className="flex-1 rounded-xl bg-teal-600 px-4 py-2.5 text-center text-sm font-medium text-white">
-                Get Started
-              </Link>
+              {user ? (
+                <Link to={appDest} onClick={() => setMobileOpen(false)} className="flex-1 rounded-xl bg-teal-600 px-4 py-2.5 text-center text-sm font-medium text-white">
+                  Open VOXA
+                </Link>
+              ) : (
+                <>
+                  <Link to="/login" className="flex-1 rounded-xl border border-ink-900/15 px-4 py-2.5 text-center text-sm font-medium">
+                    Log in
+                  </Link>
+                  <Link to="/register" className="flex-1 rounded-xl bg-teal-600 px-4 py-2.5 text-center text-sm font-medium text-white">
+                    Get Started
+                  </Link>
+                </>
+              )}
             </div>
           </nav>
         )}

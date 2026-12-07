@@ -237,10 +237,12 @@ router.get('/me', requireAuth, async (req: AuthenticatedRequest, res: Response, 
     }
 
     const voxaId = user.voxaId ?? (await ensureUserVoxaId(user.id));
+    const refreshedToken = generateToken(user);
 
     res.json({
       success: true,
       data: {
+        token: refreshedToken,
         user: {
           id: user.id,
           voxaId,

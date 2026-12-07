@@ -2,7 +2,7 @@
   "name": "VOXA — Voice-First Peer Support & Care",
   "short_name": "VOXA",
   "description": "Voice-first peer support, Audio Circles, direct contact chat, and verified therapy consultations.",
-  "start_url": "/",
+  "start_url": "/dashboard",
   "display": "standalone",
   "background_color": "#faf7f2",
   "theme_color": "#0f766e",
