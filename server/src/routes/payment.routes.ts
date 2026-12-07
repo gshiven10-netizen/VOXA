@@ -62,10 +62,31 @@ router.post('/create-intent', requireAuth, async (req: AuthenticatedRequest, res
 
     const provider = activeProvider();
     const idempotencyKey = `bk_${booking.id}_${booking.price}`;
-    const providerOrderId =
-      provider === PaymentProvider.RAZORPAY
-        ? `order_${crypto.randomBytes(8).toString('hex')}` // replaced by real SDK call in production
-        : `demo_order_${crypto.randomBytes(6).toString('hex')}`;
+    let providerOrderId = `demo_order_${crypto.randomBytes(6).toString('hex')}`;
+
+    if (provider === PaymentProvider.RAZORPAY) {
+      const auth = Buffer.from(
+        `${process.env.RAZORPAY_KEY_ID}:${process.env.RAZORPAY_KEY_SECRET}`,
+      ).toString('base64');
+      const rzpRes = await fetch('https://api.razorpay.com/v1/orders', {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${auth}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          amount: Math.round(booking.price * 100),
+          currency: booking.currency || 'INR',
+          receipt: booking.bookingNumber,
+          notes: { bookingId: booking.id },
+        }),
+      });
+      if (!rzpRes.ok) {
+        throw new AppError('Could not initialize payment order with Razorpay.', 502);
+      }
+      const order = (await rzpRes.json()) as { id: string };
+      providerOrderId = order.id;
+    }
 
     const payment = await prisma.payment.upsert({
       where: { idempotencyKey },
@@ -158,6 +179,62 @@ router.post('/demo-confirm', requireAuth, async (req: AuthenticatedRequest, res:
       message: 'Demo payment confirmed (simulated — no real money moved).',
       data: { payment: updated, isDemo: true },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/payments/razorpay/verify - verify Checkout HMAC-SHA256 signature server-side
+router.post('/razorpay/verify', requireAuth, async (req: AuthenticatedRequest, res: Response, next) => {
+  try {
+    const body = z
+      .object({
+        paymentId: z.string().uuid(),
+        razorpayOrderId: z.string().min(1),
+        razorpayPaymentId: z.string().min(1),
+        razorpaySignature: z.string().min(1),
+      })
+      .parse(req.body);
+
+    const secret = process.env.RAZORPAY_KEY_SECRET;
+    if (!secret || activeProvider() !== PaymentProvider.RAZORPAY) {
+      throw new AppError('Live Razorpay payments are not configured on this server.', 400);
+    }
+
+    const payment = await prisma.payment.findUnique({ where: { id: body.paymentId } });
+    if (!payment || payment.userId !== req.user!.id) {
+      throw new AppError('Payment not found.', 404);
+    }
+
+    const expected = crypto
+      .createHmac('sha256', secret)
+      .update(`${body.razorpayOrderId}|${body.razorpayPaymentId}`)
+      .digest('hex');
+    const a = Buffer.from(body.razorpaySignature);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      throw new AppError('Invalid Razorpay payment signature.', 400);
+    }
+
+    const [updated] = await prisma.$transaction([
+      prisma.payment.update({
+        where: { id: payment.id },
+        data: {
+          status: PaymentStatus.CAPTURED,
+          providerPaymentId: body.razorpayPaymentId,
+          providerSignature: body.razorpaySignature,
+        },
+      }),
+      payment.bookingId
+        ? prisma.booking.update({ where: { id: payment.bookingId }, data: { status: BookingStatus.CONFIRMED } })
+        : prisma.payment.updateMany({ where: { id: payment.id }, data: {} }),
+    ]);
+
+    if (payment.bookingId) {
+      emitToUser(payment.userId, 'notification:new', { title: 'Payment confirmed' });
+    }
+
+    res.json({ success: true, data: { payment: updated } });
   } catch (err) {
     next(err);
   }

@@ -15,6 +15,7 @@ type ForgotForm = z.infer<typeof forgotSchema>;
 
 export default function ForgotPasswordPage() {
   const [sent, setSent] = useState(false);
+  const [demoToken, setDemoToken] = useState<string | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
 
   const {
@@ -28,7 +29,8 @@ export default function ForgotPasswordPage() {
     try {
       // Always reports success regardless of account existence, so the
       // endpoint cannot be used to enumerate registered emails.
-      await api('/api/v1/auth/forgot-password', { method: 'POST', body: data });
+      const res = await api<{ demoResetToken?: string }>('/api/v1/auth/forgot-password', { method: 'POST', body: data });
+      setDemoToken(res.demoResetToken ?? null);
       setSent(true);
     } catch (err) {
       setServerError(err instanceof Error ? err.message : 'Something went wrong.');
@@ -47,6 +49,14 @@ export default function ForgotPasswordPage() {
             <p className="mt-2 text-sm leading-relaxed text-ink-500">
               If an account exists for that email, a reset link is on its way. The link expires in 30 minutes.
             </p>
+            {demoToken && (
+              <Link
+                to={`/reset-password?token=${encodeURIComponent(demoToken)}`}
+                className="mt-4 inline-flex rounded-xl bg-teal-50 px-4 py-2 text-xs font-semibold text-teal-700 hover:bg-teal-100"
+              >
+                Open demo reset link →
+              </Link>
+            )}
             <Link to="/login" className="mt-6 inline-flex text-sm font-medium text-teal-700 hover:text-teal-600">
               Back to sign in
             </Link>

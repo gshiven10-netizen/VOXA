@@ -9,6 +9,7 @@ import { useCall } from '@/hooks/useCall';
 import { useToast } from '@/hooks/useToast';
 import { Button, Card, Field, Input, Select } from '@/components/ui';
 import { MicTestWidget } from '@/components/call/MicTestWidget';
+import { BreathingWidget } from '@/components/ui/BreathingWidget';
 import { cn } from '@/lib/utils';
 import type { AnonymousPeerSummary, CallSession } from '@/types';
 
@@ -261,6 +262,9 @@ export default function RandomTalkPage() {
             <Button variant="outline" icon={<X size={15} />} onClick={() => void cancelQueue()}>
               Leave queue
             </Button>
+          </div>
+          <div className="mx-auto mt-6 max-w-md text-left">
+            <BreathingWidget compact />
           </div>
         </Card>
       ) : (

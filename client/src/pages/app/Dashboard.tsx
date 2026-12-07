@@ -5,6 +5,7 @@ import { api } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
 import { Card, StatCard, Badge, Button, PageLoader, Avatar } from '@/components/ui';
+import { BreathingWidget } from '@/components/ui/BreathingWidget';
 import { formatDateTime, formatDuration } from '@/lib/utils';
 import type { Booking, CallSession } from '@/types';
 
@@ -177,6 +178,8 @@ export default function DashboardPage() {
           </Link>
         </Card>
       )}
+
+      <BreathingWidget />
 
       {/* Stats */}
       <section className="grid gap-4 sm:grid-cols-3" aria-label="Your snapshot">

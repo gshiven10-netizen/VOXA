@@ -7,6 +7,7 @@ import { AppError } from '../middlewares/errorHandler.js';
 import { emitToUser, isUserOnline } from '../realtime/io.js';
 import { AuthenticatedRequest } from '../types/index.js';
 import { ensureUserVoxaId, normalizeVoxaId } from '../utils/voxaId.js';
+import { sendPushToUser } from '../utils/push.js';
 
 const router = Router();
 
@@ -654,6 +655,11 @@ router.post('/connections/:id/messages', requireAuth, async (req: AuthenticatedR
 
     const otherId = connection.requesterId === userId ? connection.recipientId : connection.requesterId;
     emitToUser(otherId, 'chat:message', message);
+    void sendPushToUser(otherId, {
+      title: 'New VOXA message',
+      body: text.slice(0, 100),
+      url: '/contacts',
+    });
 
     res.status(201).json({ success: true, data: { message } });
   } catch (err) {

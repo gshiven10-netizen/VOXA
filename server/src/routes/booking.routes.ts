@@ -6,6 +6,7 @@ import { requireAuth } from '../middlewares/auth.js';
 import { AppError } from '../middlewares/errorHandler.js';
 import { emitToUser } from '../realtime/io.js';
 import { AuthenticatedRequest } from '../types/index.js';
+import { sendPushToUser } from '../utils/push.js';
 
 const router = Router();
 
@@ -415,6 +416,11 @@ router.post('/:id/messages', requireAuth, async (req: AuthenticatedRequest, res:
     });
 
     emitToUser(otherUserId, 'booking:message', message);
+    void sendPushToUser(otherUserId, {
+      title: 'New appointment message',
+      body: text.slice(0, 100),
+      url: '/bookings',
+    });
     res.status(201).json({ success: true, data: { message } });
   } catch (err) {
     next(err);

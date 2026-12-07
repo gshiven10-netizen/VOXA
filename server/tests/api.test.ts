@@ -782,4 +782,61 @@ describe('ICE servers, Audio Circles, Contact Chat, Moods & WebRTC Analytics', (
     expect(overview.body.data.webrtc.measuredCalls).toBeGreaterThanOrEqual(1);
     expect(overview.body.data.webrtc.ratingBreakdown.good).toBeGreaterThanOrEqual(1);
   });
+
+  it('supports password reset token issuance & redemption plus Web Push subscriptions', async () => {
+    const email = `reset.user.${Date.now()}@example.com`;
+    const reg = await request(app).post('/api/v1/auth/register').send({
+      email,
+      password: 'OldPassword@123',
+      displayName: 'Reset Tester',
+      role: 'MEMBER',
+    });
+    expect(reg.status).toBe(201);
+    const token = reg.body.data.token as string;
+
+    const forgot = await request(app).post('/api/v1/auth/forgot-password').send({ email });
+    expect(forgot.status).toBe(200);
+    const resetTok = forgot.body.data.demoResetToken as string;
+    expect(resetTok).toBeTruthy();
+
+    const reset = await request(app)
+      .post('/api/v1/auth/reset-password')
+      .send({ token: resetTok, password: 'NewPassword@456' });
+    expect(reset.status).toBe(200);
+
+    // Old password rejected, new password works, reused token rejected
+    const oldLogin = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email, password: 'OldPassword@123' });
+    expect(oldLogin.status).toBe(401);
+
+    const newLogin = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email, password: 'NewPassword@456' });
+    expect(newLogin.status).toBe(200);
+
+    const reuse = await request(app)
+      .post('/api/v1/auth/reset-password')
+      .send({ token: resetTok, password: 'AnotherPassword@789' });
+    expect(reuse.status).toBe(400);
+
+    // Web Push subscription endpoints
+    const vapid = await request(app)
+      .get('/api/v1/notifications/push/vapid-key')
+      .set('Authorization', `Bearer ${token}`);
+    expect(vapid.status).toBe(200);
+
+    const endpoint = `https://push.example.com/sub/${Date.now()}`;
+    const sub = await request(app)
+      .post('/api/v1/notifications/push/subscribe')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ endpoint, keys: { p256dh: 'p256dh-key', auth: 'auth-key' } });
+    expect(sub.status).toBe(201);
+
+    const unsub = await request(app)
+      .delete('/api/v1/notifications/push/subscribe')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ endpoint });
+    expect(unsub.status).toBe(200);
+  });
 });

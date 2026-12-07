@@ -1,11 +1,12 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { User, Bell, Ban, Trash2, Download, ShieldAlert, Mic, Shield } from 'lucide-react';
+import { User, Bell, Ban, Trash2, Download, ShieldAlert, Mic, Shield, Moon, BellRing } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
 import { useCall } from '@/hooks/useCall';
 import { useToast } from '@/hooks/useToast';
 import { MicTestWidget } from '@/components/call/MicTestWidget';
+import { applyTheme, getSavedTheme, type VoxaTheme } from '@/lib/theme';
 import { Avatar, Badge, Button, Card, Field, Input, PageLoader, Select, Modal } from '@/components/ui';
 import { formatDate } from '@/lib/utils';
 import type { UserProfile } from '@/types';
@@ -29,6 +30,69 @@ export default function SettingsPage() {
   const [anonymousName, setAnonymousName] = useState(user?.profile?.anonymousName ?? '');
   const [allowAnonymous, setAllowAnonymous] = useState(user?.profile?.allowAnonymousMatching ?? true);
   const [saving, setSaving] = useState(false);
+  const [theme, setTheme] = useState<VoxaTheme>(() => getSavedTheme());
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushEnabled, setPushEnabled] = useState(false);
+
+  const { data: vapidInfo } = useQuery({
+    queryKey: ['push', 'vapid'],
+    queryFn: () => api<{ enabled: boolean; publicKey: string | null }>('/api/v1/notifications/push/vapid-key'),
+  });
+
+  const urlBase64ToUint8Array = (base64String: string) => {
+    const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+    const rawData = window.atob(base64);
+    const outputArray = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; ++i) outputArray[i] = rawData.charCodeAt(i);
+    return outputArray;
+  };
+
+  const togglePush = async () => {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+      toast('Web Push is not supported in this browser.', 'error');
+      return;
+    }
+    setPushBusy(true);
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const existing = await reg.pushManager.getSubscription();
+      if (existing) {
+        await api('/api/v1/notifications/push/subscribe', {
+          method: 'DELETE',
+          body: { endpoint: existing.endpoint },
+        }).catch(() => undefined);
+        await existing.unsubscribe();
+        setPushEnabled(false);
+        toast('Background push alerts turned off.', 'info');
+      } else {
+        if (!vapidInfo?.publicKey) {
+          toast('Server VAPID keys are not configured yet.', 'info');
+          return;
+        }
+        const perm = await Notification.requestPermission();
+        if (perm !== 'granted') {
+          toast('Allow notifications in browser settings to enable push alerts.', 'error');
+          return;
+        }
+        const sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(vapidInfo.publicKey),
+        });
+        const json = sub.toJSON();
+        await api('/api/v1/notifications/push/subscribe', {
+          method: 'POST',
+          body: { endpoint: json.endpoint, keys: json.keys },
+        });
+        setPushEnabled(true);
+        toast('Background push alerts enabled!', 'success');
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not update push notifications.', 'error');
+    } finally {
+      setPushBusy(false);
+    }
+  };
 
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
@@ -174,12 +238,45 @@ export default function SettingsPage() {
             className="h-5 w-5 rounded border-ink-300 text-teal-600 focus:ring-teal-500"
           />
         </label>
+        <label className="flex cursor-pointer items-center justify-between gap-4 rounded-xl bg-cream-50 px-4 py-3">
+          <span>
+            <span className="flex items-center gap-1.5 text-sm font-medium text-ink-900">
+              <Moon size={14} className="text-teal-600" /> Night Calm Theme
+            </span>
+            <span className="block text-xs text-ink-500">
+              Low-glare dark mode designed for quiet late-night voice sessions.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            checked={theme === 'night'}
+            onChange={(e) => {
+              const next: VoxaTheme = e.target.checked ? 'night' : 'light';
+              setTheme(next);
+              applyTheme(next);
+            }}
+            className="h-5 w-5 rounded border-ink-300 text-teal-600 focus:ring-teal-500"
+          />
+        </label>
       </Card>
 
       {/* Notifications */}
       <Card className="p-6">
-        <h2 className="flex items-center gap-2 font-display text-lg text-ink-900"><Bell size={18} className="text-teal-600" /> Notifications</h2>
-        <p className="mt-1 text-sm text-ink-500">Essential call and booking alerts are always on. Choose what else you receive.</p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 font-display text-lg text-ink-900"><Bell size={18} className="text-teal-600" /> Notifications</h2>
+            <p className="mt-1 text-sm text-ink-500">Essential call and booking alerts are always on. Choose what else you receive.</p>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            icon={<BellRing size={14} />}
+            loading={pushBusy}
+            onClick={() => void togglePush()}
+          >
+            {pushEnabled ? 'Disable background push' : 'Enable background push'}
+          </Button>
+        </div>
         <div className="mt-4 space-y-3">
           {[
             { key: 'notifyBookingReminders', label: 'Appointment reminders', desc: 'A reminder before scheduled professional sessions' },

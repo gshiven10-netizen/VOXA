@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
+  Copy,
   Flag,
   Hand,
   Headphones,
@@ -11,6 +12,7 @@ import {
   PhoneOff,
   Plus,
   Radio,
+  Search,
   Send,
   Shield,
   ShieldCheck,
@@ -72,6 +74,9 @@ export default function AudioCirclesPage() {
   const [newTitle, setNewTitle] = useState('');
   const [newTopic, setNewTopic] = useState('');
   const [showCreate, setShowCreate] = useState(false);
+  const [searchParams] = useSearchParams();
+  const invitedRoomId = searchParams.get('room');
+  const [roomQuery, setRoomQuery] = useState('');
 
   const [activeRoom, setActiveRoom] = useState<AudioCircleSummary | null>(null);
   const [selfSocketId, setSelfSocketId] = useState<string | null>(null);
@@ -545,6 +550,18 @@ export default function AudioCirclesPage() {
   };
 
   const isHost = !!activeRoom?.hostUserId && activeRoom.hostUserId === user?.id;
+  const copyInviteLink = async () => {
+    if (!activeRoom) return;
+    const url = `${window.location.origin}/circles?room=${encodeURIComponent(activeRoom.id)}`;
+    await navigator.clipboard.writeText(url).catch(() => undefined);
+    toast('Circle invite link copied!', 'success');
+  };
+  const filteredRooms = rooms.filter((r) => {
+    const q = roomQuery.trim().toLowerCase();
+    if (!q) return true;
+    return r.title.toLowerCase().includes(q) || r.topic.toLowerCase().includes(q);
+  });
+  const invitedRoom = invitedRoomId ? rooms.find((r) => r.id === invitedRoomId) : undefined;
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -583,9 +600,14 @@ export default function AudioCirclesPage() {
                 <h2 className="mt-2 font-display text-2xl text-ink-900">{activeRoom.title}</h2>
                 <p className="text-sm text-ink-500">{activeRoom.topic}</p>
               </div>
-              <Badge tone="neutral">
-                {peers.length + 1} / {activeRoom.maxParticipants} present
-              </Badge>
+              <div className="flex items-center gap-2">
+                <Button size="sm" variant="outline" icon={<Copy size={13} />} onClick={() => void copyInviteLink()}>
+                  Invite link
+                </Button>
+                <Badge tone="neutral">
+                  {peers.length + 1} / {activeRoom.maxParticipants} present
+                </Badge>
+              </div>
             </div>
 
             {audioBlocked && (
@@ -845,11 +867,36 @@ export default function AudioCirclesPage() {
             </Card>
           )}
 
+          {invitedRoom && (
+            <Card className="flex flex-wrap items-center justify-between gap-3 border-teal-600/30 bg-teal-50/70 p-4">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-teal-700">Invited Circle</p>
+                <p className="font-display text-lg text-ink-900">{invitedRoom.title}</p>
+                <p className="text-xs text-ink-600">{invitedRoom.topic} · {invitedRoom.participantCount}/{invitedRoom.maxParticipants} listening</p>
+              </div>
+              <Button loading={joining} onClick={() => void joinRoom({ roomId: invitedRoom.id })}>
+                Join invited room
+              </Button>
+            </Card>
+          )}
+
+          {!loading && rooms.length > 0 && (
+            <div className="relative">
+              <Search size={15} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-ink-400" />
+              <Input
+                value={roomQuery}
+                onChange={(e) => setRoomQuery(e.target.value)}
+                placeholder="Search circles by title or topic (e.g. study, music, career)…"
+                className="pl-9"
+              />
+            </div>
+          )}
+
           {loading ? (
             <Card className="p-8 text-center text-sm text-ink-500">Loading open circles…</Card>
           ) : (
             <div className="grid gap-4 md:grid-cols-2">
-              {rooms.map((room) => (
+              {filteredRooms.map((room) => (
                 <Card key={room.id} className="flex flex-col justify-between gap-4 p-5">
                   <div>
                     <div className="flex items-center justify-between gap-2">

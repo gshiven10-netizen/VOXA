@@ -183,6 +183,8 @@ model User {
   receivedConnections   UserConnection[]      @relation("ReceivedConnections")
   sentDirectMessages    DirectMessage[]       @relation("SentDirectMessages")
   moodCheckIns          MoodCheckIn[]
+  passwordResetTokens   PasswordResetToken[]
+  pushSubscriptions     PushSubscription[]
 
   @@index([email])
   @@index([role])
@@ -657,4 +659,28 @@ model SupportResource {
   createdAt       DateTime @default(now())
 
   @@index([region, isCrisisService])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, expiresAt])
+}
+
+model PushSubscription {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  createdAt DateTime @default(now())
+
+  @@index([userId])
 }

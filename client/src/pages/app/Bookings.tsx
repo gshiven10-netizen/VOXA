@@ -1,13 +1,14 @@
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
-import { CalendarDays, CreditCard, XCircle, Phone, MessageSquare, Send, ShieldCheck, X } from 'lucide-react';
+import { CalendarDays, CreditCard, XCircle, Phone, MessageSquare, Send, ShieldCheck, X, CalendarPlus } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
 import { useCall } from '@/hooks/useCall';
 import { Avatar, Badge, Button, Card, EmptyState, Input, PageLoader } from '@/components/ui';
 import { containsCrisisSignal } from '@/lib/crisisSafety';
+import { downloadBookingIcs } from '@/lib/ics';
 import { socket } from '@/lib/socket';
 import { formatDateTime, formatINR } from '@/lib/utils';
 import type { Booking } from '@/types';
@@ -101,8 +102,57 @@ export default function BookingsPage() {
         await api('/api/v1/payments/demo-confirm', { method: 'POST', body: { paymentId: intent.paymentId } });
         toast(`Demo payment of ${formatINR(intent.amount)} confirmed — no real money moved.`, 'success');
       } else {
-        toast('Redirecting to the payment provider…', 'info');
-        // Production: open Razorpay Checkout with intent.keyId + intent.providerOrderId here.
+        const loaded = await new Promise<boolean>((resolve) => {
+          if ((window as unknown as { Razorpay?: unknown }).Razorpay) return resolve(true);
+          const s = document.createElement('script');
+          s.src = 'https://checkout.razorpay.com/v1/checkout.js';
+          s.onload = () => resolve(true);
+          s.onerror = () => resolve(false);
+          document.body.appendChild(s);
+        });
+        const RzpCtor = (window as unknown as {
+          Razorpay?: new (opts: Record<string, unknown>) => { open: () => void };
+        }).Razorpay;
+        if (!loaded || !RzpCtor) {
+          throw new Error('Could not load Razorpay Checkout. Check your connection and retry.');
+        }
+        const intentFull = intent as typeof intent & { providerOrderId?: string; keyId?: string };
+        await new Promise<void>((resolve, reject) => {
+          const rzp = new RzpCtor({
+            key: intentFull.keyId,
+            amount: Math.round(intent.amount * 100),
+            currency: booking.currency || 'INR',
+            name: 'VOXA',
+            description: `Consultation ${booking.bookingNumber}`,
+            order_id: intentFull.providerOrderId,
+            prefill: { email: user?.email, name: user?.profile?.displayName },
+            handler: async (resp: {
+              razorpay_order_id: string;
+              razorpay_payment_id: string;
+              razorpay_signature: string;
+            }) => {
+              try {
+                await api('/api/v1/payments/razorpay/verify', {
+                  method: 'POST',
+                  body: {
+                    paymentId: intent.paymentId,
+                    razorpayOrderId: resp.razorpay_order_id,
+                    razorpayPaymentId: resp.razorpay_payment_id,
+                    razorpaySignature: resp.razorpay_signature,
+                  },
+                });
+                toast('Payment confirmed! Your appointment is booked.', 'success');
+                resolve();
+              } catch (e) {
+                reject(e);
+              }
+            },
+            modal: {
+              ondismiss: () => reject(new Error('Payment window closed before completion.')),
+            },
+          });
+          rzp.open();
+        });
       }
       void queryClient.invalidateQueries({ queryKey: ['bookings'] });
     } catch (err) {
@@ -174,6 +224,23 @@ export default function BookingsPage() {
                     )}
                     {b.status === 'CONFIRMED' && (
                       <>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          icon={<CalendarPlus size={14} />}
+                          onClick={() =>
+                            downloadBookingIcs({
+                              bookingNumber: b.bookingNumber,
+                              title: `VOXA Session with ${b.professionalProfile?.user.profile?.displayName ?? 'Professional'}`,
+                              description: `Confirmed VOXA consultation (${b.bookingNumber})`,
+                              scheduledAt: b.scheduledAt,
+                              durationMins: b.durationMins,
+                              url: `${window.location.origin}/bookings`,
+                            })
+                          }
+                        >
+                          Calendar
+                        </Button>
                         <Button
                           size="sm"
                           variant="outline"

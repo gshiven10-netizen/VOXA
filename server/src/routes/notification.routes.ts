@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '../db.js';
 import { requireAuth } from '../middlewares/auth.js';
 import { AuthenticatedRequest } from '../types/index.js';
+import { getVapidPublicKey } from '../utils/push.js';
 
 const router = Router();
 
@@ -101,6 +102,52 @@ router.patch('/preferences', requireAuth, async (req: AuthenticatedRequest, res:
       data: { notificationPrefs },
     });
     res.json({ success: true, data: { notificationPrefs } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/notifications/push/vapid-key - public VAPID key if configured
+router.get('/push/vapid-key', requireAuth, (_req, res: Response) => {
+  const publicKey = getVapidPublicKey();
+  res.json({ success: true, data: { enabled: !!publicKey, publicKey } });
+});
+
+// POST /api/v1/notifications/push/subscribe - register Web Push endpoint
+router.post('/push/subscribe', requireAuth, async (req: AuthenticatedRequest, res: Response, next) => {
+  try {
+    const sub = z
+      .object({
+        endpoint: z.string().url(),
+        keys: z.object({ p256dh: z.string().min(1), auth: z.string().min(1) }),
+      })
+      .parse(req.body);
+
+    await prisma.pushSubscription.upsert({
+      where: { endpoint: sub.endpoint },
+      update: { userId: req.user!.id, p256dh: sub.keys.p256dh, auth: sub.keys.auth },
+      create: {
+        userId: req.user!.id,
+        endpoint: sub.endpoint,
+        p256dh: sub.keys.p256dh,
+        auth: sub.keys.auth,
+      },
+    });
+
+    res.status(201).json({ success: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// DELETE /api/v1/notifications/push/subscribe - unregister endpoint
+router.delete('/push/subscribe', requireAuth, async (req: AuthenticatedRequest, res: Response, next) => {
+  try {
+    const { endpoint } = z.object({ endpoint: z.string().url() }).parse(req.body);
+    await prisma.pushSubscription.deleteMany({
+      where: { endpoint, userId: req.user!.id },
+    });
+    res.json({ success: true });
   } catch (err) {
     next(err);
   }

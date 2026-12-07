@@ -21,6 +21,7 @@ const GuidelinesPage = lazy(() => import('@/pages/public/Guidelines'));
 const LoginPage = lazy(() => import('@/pages/public/Login'));
 const RegisterPage = lazy(() => import('@/pages/public/Register'));
 const ForgotPasswordPage = lazy(() => import('@/pages/public/ForgotPassword'));
+const ResetPasswordPage = lazy(() => import('@/pages/public/ResetPassword'));
 
 // Member
 const DashboardPage = lazy(() => import('@/pages/app/Dashboard'));
@@ -90,6 +91,7 @@ export default function App() {
           <Route path="/login" element={<LoginPage />} />
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
         </Route>
 
         {/* Authenticated app */}

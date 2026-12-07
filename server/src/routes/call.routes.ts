@@ -7,6 +7,7 @@ import { requireAuth } from '../middlewares/auth.js';
 import { AppError } from '../middlewares/errorHandler.js';
 import { emitToUser, listAudioCircles } from '../realtime/io.js';
 import { AuthenticatedRequest } from '../types/index.js';
+import { sendPushToUser } from '../utils/push.js';
 
 const router = Router();
 
@@ -129,6 +130,12 @@ router.post('/initiate', requireAuth, async (req: AuthenticatedRequest, res: Res
       },
     });
 
+    const callerName = mutualConnection
+      ? (callSession.member.profile?.displayName ?? callSession.member.profile?.anonymousName ?? 'A VOXA contact')
+      : callSession.member.profile?.allowAnonymousMatching === false
+        ? (callSession.member.profile?.displayName ?? 'A VOXA member')
+        : (callSession.member.profile?.anonymousName ?? 'A VOXA member');
+
     // Real-time ring to the host (socket room keyed by user id).
     emitToUser(data.hostId, 'call:incoming', {
       session: {
@@ -140,11 +147,13 @@ router.post('/initiate', requireAuth, async (req: AuthenticatedRequest, res: Res
         hostId: data.hostId,
         createdAt: callSession.createdAt,
       },
-      fromName: mutualConnection
-        ? (callSession.member.profile?.displayName ?? callSession.member.profile?.anonymousName ?? 'A VOXA contact')
-        : callSession.member.profile?.allowAnonymousMatching === false
-          ? (callSession.member.profile?.displayName ?? 'A VOXA member')
-          : (callSession.member.profile?.anonymousName ?? 'A VOXA member'),
+      fromName: callerName,
+    });
+
+    void sendPushToUser(data.hostId, {
+      title: 'Incoming VOXA Voice Call',
+      body: `${callerName} is calling you on VOXA.`,
+      url: '/dashboard',
     });
 
     res.status(201).json({

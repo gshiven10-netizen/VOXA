@@ -1,4 +1,5 @@
 import { Router, Response } from 'express';
+import crypto from 'crypto';
 import { z } from 'zod';
 import bcrypt from 'bcryptjs';
 import { Role } from '@prisma/client';
@@ -7,6 +8,7 @@ import { generateToken, requireAuth } from '../middlewares/auth.js';
 import { AppError } from '../middlewares/errorHandler.js';
 import { AuthenticatedRequest } from '../types/index.js';
 import { createUniqueVoxaId, ensureUserVoxaId } from '../utils/voxaId.js';
+import { sendEmail } from '../utils/mailer.js';
 
 const router = Router();
 
@@ -260,18 +262,75 @@ router.get('/me', requireAuth, async (req: AuthenticatedRequest, res: Response, 
 router.post('/forgot-password', async (req, res, next) => {
   try {
     const { email } = z.object({ email: z.string().email() }).parse(req.body);
-    // In production: send secure one-time reset link via SES/SendGrid
-    // In dev/demo: log and acknowledge safely without leaking existence
-    const user = await prisma.user.findUnique({ where: { email: email.toLowerCase().trim() } });
-    
+    const normalized = email.toLowerCase().trim();
+    const user = await prisma.user.findUnique({ where: { email: normalized } });
+
+    let demoResetToken: string | undefined;
+    let deliveryMode: 'resend' | 'demo' = 'demo';
+
+    if (user && user.isActive) {
+      const rawToken = crypto.randomBytes(24).toString('hex');
+      const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+      const expiresAt = new Date(Date.now() + 30 * 60_000);
+
+      await prisma.passwordResetToken.create({
+        data: { userId: user.id, tokenHash, expiresAt },
+      });
+
+      const baseUrl =
+        process.env.RENDER_EXTERNAL_URL ||
+        process.env.CLIENT_URL?.split(',')[0]?.trim() ||
+        'http://localhost:5173';
+      const resetLink = `${baseUrl}/reset-password?token=${rawToken}`;
+
+      const mailRes = await sendEmail({
+        to: user.email,
+        subject: 'Reset your VOXA password',
+        text: `Reset your VOXA password using this link (expires in 30 minutes): ${resetLink}`,
+        html: `<p>You requested a password reset for your VOXA account.</p><p><a href="${resetLink}">Click here to set a new password</a> (expires in 30 minutes).</p><p>If you didn't request this, you can safely ignore this email.</p>`,
+      });
+      deliveryMode = mailRes.mode;
+      if (!mailRes.delivered && process.env.NODE_ENV !== 'production') {
+        demoResetToken = rawToken;
+      }
+    }
+
     res.json({
       success: true,
       message: 'If an account exists with this email, a password reset link has been dispatched.',
       data: {
-        demoResetAvailable: !!user,
-        note: 'In development/demo mode, you can sign in directly with test password: Password@123',
+        emailMode: deliveryMode,
+        ...(demoResetToken ? { demoResetToken } : {}),
       },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/auth/reset-password
+router.post('/reset-password', async (req, res, next) => {
+  try {
+    const { token, password } = z
+      .object({
+        token: z.string().min(16),
+        password: z.string().min(8, 'Password must be at least 8 characters').max(72),
+      })
+      .parse(req.body);
+
+    const tokenHash = crypto.createHash('sha256').update(token.trim()).digest('hex');
+    const row = await prisma.passwordResetToken.findUnique({ where: { tokenHash } });
+    if (!row || row.usedAt || row.expiresAt < new Date()) {
+      throw new AppError('This password reset link is invalid or has expired.', 400);
+    }
+
+    const passwordHash = await bcrypt.hash(password, 12);
+    await prisma.$transaction([
+      prisma.user.update({ where: { id: row.userId }, data: { passwordHash } }),
+      prisma.passwordResetToken.update({ where: { id: row.id }, data: { usedAt: new Date() } }),
+    ]);
+
+    res.json({ success: true, message: 'Password updated. You can now sign in with your new password.' });
   } catch (err) {
     next(err);
   }
