@@ -644,21 +644,26 @@ router.post('/connections/:id/messages', requireAuth, async (req: AuthenticatedR
       throw new AppError('Unauthorized.', 403);
     }
 
-    const message = await prisma.directMessage.create({
-      data: {
-        connectionId: connection.id,
-        senderId: userId,
-        text,
-      },
-      select: { id: true, connectionId: true, senderId: true, text: true, createdAt: true },
-    });
+    const [message, senderProfile] = await Promise.all([
+      prisma.directMessage.create({
+        data: {
+          connectionId: connection.id,
+          senderId: userId,
+          text,
+        },
+        select: { id: true, connectionId: true, senderId: true, text: true, createdAt: true },
+      }),
+      prisma.userProfile.findUnique({ where: { userId }, select: { displayName: true } }),
+    ]);
 
+    const senderName = senderProfile?.displayName ?? 'Your VOXA contact';
     const otherId = connection.requesterId === userId ? connection.recipientId : connection.requesterId;
-    emitToUser(otherId, 'chat:message', message);
+    emitToUser(otherId, 'chat:message', { ...message, senderName });
     void sendPushToUser(otherId, {
-      title: 'New VOXA message',
+      title: senderName,
       body: text.slice(0, 100),
       url: '/contacts',
+      tag: `chat-${connection.id}`,
     });
 
     res.status(201).json({ success: true, data: { message } });

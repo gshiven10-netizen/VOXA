@@ -1,4 +1,4 @@
-import { NavLink, Outlet, Link, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   AudioWaveform,
   LayoutDashboard,
@@ -7,6 +7,7 @@ import {
   CalendarDays,
   History,
   Bell,
+  BellRing,
   CreditCard,
   Settings,
   LifeBuoy,
@@ -29,10 +30,13 @@ import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/hooks/useAuth';
 import { useNotifications } from '@/hooks/useNotifications';
+import { useToast } from '@/hooks/useToast';
 import { api } from '@/lib/api';
+import { showDesktopPopup, subscribeToWebPush } from '@/lib/pushNotifications';
+import { playCallCue } from '@/lib/soundCues';
 import { socket } from '@/lib/socket';
 import { cn } from '@/lib/utils';
-import { Avatar } from '@/components/ui';
+import { Avatar, Button } from '@/components/ui';
 import { IncomingCallListener, ActiveCallOverlay } from '@/components/call/CallOverlay';
 import { CallProvider } from '@/hooks/useCall';
 
@@ -93,9 +97,16 @@ const navByRole: Record<string, { to: string; label: string; icon: typeof Layout
 export function AppLayout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const { toast } = useToast();
   const [mobileOpen, setMobileOpen] = useState(false);
   const { unreadCount } = useNotifications(!!user);
   const queryClient = useQueryClient();
+  const [showPushPrompt, setShowPushPrompt] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return false;
+    return Notification.permission === 'default' && localStorage.getItem('voxa_push_banner_dismissed') !== '1';
+  });
+  const [enablingPush, setEnablingPush] = useState(false);
 
   const { data: connSummary } = useQuery({
     queryKey: ['connections', 'unread'],
@@ -105,14 +116,61 @@ export function AppLayout() {
   });
 
   useEffect(() => {
-    const onMsg = () => {
+    const onMsg = (raw: unknown) => {
+      const msg = raw as { connectionId?: string; senderId?: string; senderName?: string; text?: string };
       void queryClient.invalidateQueries({ queryKey: ['connections'] });
+      if (msg?.senderId && msg.senderId !== user?.id && msg.text) {
+        const sender = msg.senderName || 'Your contact';
+        if (location.pathname !== '/contacts' || document.hidden) {
+          playCallCue('incoming');
+          toast(`${sender}: ${msg.text.slice(0, 75)}`, 'info');
+        }
+        if (document.hidden) {
+          showDesktopPopup(sender, msg.text.slice(0, 100), '/contacts', msg.connectionId ? `chat-${msg.connectionId}` : undefined);
+        }
+      }
+    };
+    const onBookingMsg = (raw: unknown) => {
+      const msg = raw as { senderId?: string; text?: string };
+      if (msg?.senderId && msg.senderId !== user?.id && msg.text) {
+        if (location.pathname !== '/bookings' || document.hidden) {
+          playCallCue('incoming');
+          toast(`Appointment message: ${msg.text.slice(0, 70)}`, 'info');
+        }
+        if (document.hidden) {
+          showDesktopPopup('New VOXA appointment message', msg.text.slice(0, 100), '/bookings', 'booking-msg');
+        }
+      }
     };
     socket.on('chat:message', onMsg);
+    socket.on('booking:message', onBookingMsg);
     return () => {
       socket.off('chat:message', onMsg);
+      socket.off('booking:message', onBookingMsg);
     };
-  }, [queryClient]);
+  }, [queryClient, user?.id, location.pathname, toast]);
+
+  const handleEnablePopups = async () => {
+    setEnablingPush(true);
+    try {
+      const res = await subscribeToWebPush();
+      setShowPushPrompt(false);
+      if (res.pushSubscribed) {
+        toast('Call & message popups enabled — works online and offline!', 'success');
+      } else if (res.permission === 'granted') {
+        toast(res.reason || 'Desktop & in-app popup alerts enabled.', 'info');
+      } else {
+        toast(res.reason || 'Permission was not granted.', 'error');
+      }
+    } finally {
+      setEnablingPush(false);
+    }
+  };
+
+  const dismissPushPrompt = () => {
+    localStorage.setItem('voxa_push_banner_dismissed', '1');
+    setShowPushPrompt(false);
+  };
 
   const unreadChatCount = connSummary?.totalUnreadMessages ?? 0;
 
@@ -219,6 +277,22 @@ export function AppLayout() {
 
           <main id="main" className="flex-1 p-4 sm:p-6 lg:p-8">
             <div className="mx-auto w-full max-w-5xl">
+              {showPushPrompt && user?.role !== 'ADMIN' && (
+                <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-teal-600/25 bg-teal-50/70 px-4 py-3 text-sm">
+                  <div className="flex items-center gap-2.5 text-ink-800">
+                    <BellRing size={17} className="shrink-0 text-teal-600" />
+                    <span>Turn on popup notifications so you never miss a friend&apos;s call or text — even when offline.</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button size="sm" loading={enablingPush} onClick={() => void handleEnablePopups()}>
+                      Enable popups
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={dismissPushPrompt}>
+                      Not now
+                    </Button>
+                  </div>
+                </div>
+              )}
               <Outlet />
             </div>
           </main>

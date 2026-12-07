@@ -154,6 +154,8 @@ router.post('/initiate', requireAuth, async (req: AuthenticatedRequest, res: Res
       title: 'Incoming VOXA Voice Call',
       body: `${callerName} is calling you on VOXA.`,
       url: '/dashboard',
+      tag: `call-${callSession.id}`,
+      requireInteraction: true,
     });
 
     res.status(201).json({

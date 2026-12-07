@@ -23,7 +23,7 @@ export function getVapidPublicKey(): string | null {
 
 export async function sendPushToUser(
   userId: string,
-  payload: { title: string; body: string; url?: string },
+  payload: { title: string; body: string; url?: string; tag?: string; requireInteraction?: boolean },
 ): Promise<void> {
   if (!ensureConfigured()) return;
   try {
@@ -34,6 +34,8 @@ export async function sendPushToUser(
       title: payload.title,
       body: payload.body,
       url: payload.url || '/dashboard',
+      tag: payload.tag,
+      requireInteraction: payload.requireInteraction ?? false,
     });
 
     await Promise.all(

@@ -1,11 +1,12 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { User, Bell, Ban, Trash2, Download, ShieldAlert, Mic, Shield, Moon, BellRing } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
 import { useCall } from '@/hooks/useCall';
 import { useToast } from '@/hooks/useToast';
 import { MicTestWidget } from '@/components/call/MicTestWidget';
+import { getPushSubscriptionState, subscribeToWebPush, unsubscribeFromWebPush } from '@/lib/pushNotifications';
 import { applyTheme, getSavedTheme, type VoxaTheme } from '@/lib/theme';
 import { Avatar, Badge, Button, Card, Field, Input, PageLoader, Select, Modal } from '@/components/ui';
 import { formatDate } from '@/lib/utils';
@@ -34,58 +35,27 @@ export default function SettingsPage() {
   const [pushBusy, setPushBusy] = useState(false);
   const [pushEnabled, setPushEnabled] = useState(false);
 
-  const { data: vapidInfo } = useQuery({
-    queryKey: ['push', 'vapid'],
-    queryFn: () => api<{ enabled: boolean; publicKey: string | null }>('/api/v1/notifications/push/vapid-key'),
-  });
-
-  const urlBase64ToUint8Array = (base64String: string) => {
-    const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
-    const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
-    const rawData = window.atob(base64);
-    const outputArray = new Uint8Array(rawData.length);
-    for (let i = 0; i < rawData.length; ++i) outputArray[i] = rawData.charCodeAt(i);
-    return outputArray;
-  };
+  useEffect(() => {
+    void getPushSubscriptionState().then(setPushEnabled);
+  }, []);
 
   const togglePush = async () => {
-    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
-      toast('Web Push is not supported in this browser.', 'error');
-      return;
-    }
     setPushBusy(true);
     try {
-      const reg = await navigator.serviceWorker.ready;
-      const existing = await reg.pushManager.getSubscription();
-      if (existing) {
-        await api('/api/v1/notifications/push/subscribe', {
-          method: 'DELETE',
-          body: { endpoint: existing.endpoint },
-        }).catch(() => undefined);
-        await existing.unsubscribe();
+      if (pushEnabled) {
+        await unsubscribeFromWebPush();
         setPushEnabled(false);
         toast('Background push alerts turned off.', 'info');
       } else {
-        if (!vapidInfo?.publicKey) {
-          toast('Server VAPID keys are not configured yet.', 'info');
-          return;
+        const res = await subscribeToWebPush();
+        setPushEnabled(res.pushSubscribed);
+        if (res.pushSubscribed) {
+          toast('Background push alerts enabled!', 'success');
+        } else if (res.permission === 'granted') {
+          toast(res.reason || 'In-tab & desktop alerts enabled.', 'info');
+        } else {
+          toast(res.reason || 'Notification permission not granted.', 'error');
         }
-        const perm = await Notification.requestPermission();
-        if (perm !== 'granted') {
-          toast('Allow notifications in browser settings to enable push alerts.', 'error');
-          return;
-        }
-        const sub = await reg.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(vapidInfo.publicKey),
-        });
-        const json = sub.toJSON();
-        await api('/api/v1/notifications/push/subscribe', {
-          method: 'POST',
-          body: { endpoint: json.endpoint, keys: json.keys },
-        });
-        setPushEnabled(true);
-        toast('Background push alerts enabled!', 'success');
       }
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not update push notifications.', 'error');

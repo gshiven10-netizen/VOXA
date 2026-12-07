@@ -4,6 +4,7 @@ import { getSocket, socket } from '@/lib/socket';
 import { api } from '@/lib/api';
 import { createStreamLevelMonitor, playCallCue } from '@/lib/soundCues';
 import { createMaskedVoiceStream } from '@/lib/voiceMask';
+import { showDesktopPopup } from '@/lib/pushNotifications';
 import { useAuth } from '@/hooks/useAuth';
 import type { AnonymousPeerSummary, CallSession } from '@/types';
 
@@ -750,6 +751,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
       setStayConnected({ status: 'idle' });
       cleanupMedia();
       playCallCue('incoming');
+      if (typeof document !== 'undefined' && document.hidden) {
+        showDesktopPopup(
+          'Incoming VOXA Voice Call',
+          `${data.fromName} is calling you right now.`,
+          '/dashboard',
+          `call-${data.session.id}`,
+        );
+      }
       setCall({
         session: data.session,
         phase: 'ringing-incoming',

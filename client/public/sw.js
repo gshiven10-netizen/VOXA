@@ -39,7 +39,7 @@ self.addEventListener('fetch', (event) => {
 
 self.addEventListener('push', (event) => {
   if (!event.data) return;
-  let data = { title: 'VOXA', body: 'You have a new update.', url: '/dashboard' };
+  let data = { title: 'VOXA', body: 'You have a new update.', url: '/dashboard', tag: undefined, requireInteraction: false };
   try {
     data = { ...data, ...event.data.json() };
   } catch {
@@ -50,6 +50,10 @@ self.addEventListener('push', (event) => {
       body: data.body,
       icon: '/icon-192.png',
       badge: '/icon-192.png',
+      tag: data.tag,
+      renotify: !!data.tag,
+      requireInteraction: !!data.requireInteraction,
+      vibrate: [200, 100, 200],
       data: { url: data.url || '/dashboard' },
     }),
   );
