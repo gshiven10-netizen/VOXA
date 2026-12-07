@@ -115,6 +115,14 @@ export function AppLayout() {
     staleTime: 20_000,
   });
 
+  // Automatically sync Web Push subscription whenever notification permission is already granted.
+  useEffect(() => {
+    if (!user || typeof window === 'undefined' || !('Notification' in window)) return;
+    if (Notification.permission === 'granted') {
+      void subscribeToWebPush();
+    }
+  }, [user?.id]);
+
   useEffect(() => {
     const onMsg = (raw: unknown) => {
       const msg = raw as { connectionId?: string; senderId?: string; senderName?: string; text?: string };

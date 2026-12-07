@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { prisma } from '../db.js';
 import { requireAuth } from '../middlewares/auth.js';
 import { AuthenticatedRequest } from '../types/index.js';
-import { getVapidPublicKey } from '../utils/push.js';
+import { getVapidPublicKey, sendPushToUser } from '../utils/push.js';
 
 const router = Router();
 
@@ -107,10 +107,30 @@ router.patch('/preferences', requireAuth, async (req: AuthenticatedRequest, res:
   }
 });
 
-// GET /api/v1/notifications/push/vapid-key - public VAPID key if configured
-router.get('/push/vapid-key', requireAuth, (_req, res: Response) => {
-  const publicKey = getVapidPublicKey();
-  res.json({ success: true, data: { enabled: !!publicKey, publicKey } });
+// GET /api/v1/notifications/push/vapid-key - public VAPID key + current device count
+router.get('/push/vapid-key', requireAuth, async (req: AuthenticatedRequest, res: Response, next) => {
+  try {
+    const publicKey = getVapidPublicKey();
+    const subscriptionCount = await prisma.pushSubscription.count({ where: { userId: req.user!.id } });
+    res.json({ success: true, data: { enabled: !!publicKey, publicKey, subscriptionCount } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/notifications/push/test - send a test background notification to caller's devices
+router.post('/push/test', requireAuth, async (req: AuthenticatedRequest, res: Response, next) => {
+  try {
+    const result = await sendPushToUser(req.user!.id, {
+      title: 'VOXA Push Test',
+      body: 'Background call & message alerts are working on this device.',
+      url: '/settings',
+      tag: 'voxa-test',
+    });
+    res.json({ success: true, data: result });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // POST /api/v1/notifications/push/subscribe - register Web Push endpoint

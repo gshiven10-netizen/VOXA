@@ -24,11 +24,15 @@ export function getVapidPublicKey(): string | null {
 export async function sendPushToUser(
   userId: string,
   payload: { title: string; body: string; url?: string; tag?: string; requireInteraction?: boolean },
-): Promise<void> {
-  if (!ensureConfigured()) return;
+): Promise<{ vapidEnabled: boolean; subscriptionCount: number; sent: number; failed: number }> {
+  if (!ensureConfigured()) {
+    return { vapidEnabled: false, subscriptionCount: 0, sent: 0, failed: 0 };
+  }
   try {
     const subs = await prisma.pushSubscription.findMany({ where: { userId } });
-    if (subs.length === 0) return;
+    if (subs.length === 0) {
+      return { vapidEnabled: true, subscriptionCount: 0, sent: 0, failed: 0 };
+    }
 
     const encoded = JSON.stringify({
       title: payload.title,
@@ -38,6 +42,8 @@ export async function sendPushToUser(
       requireInteraction: payload.requireInteraction ?? false,
     });
 
+    let sent = 0;
+    let failed = 0;
     await Promise.all(
       subs.map(async (sub) => {
         try {
@@ -48,15 +54,20 @@ export async function sendPushToUser(
             },
             encoded,
           );
+          sent += 1;
         } catch (err: unknown) {
+          failed += 1;
           const status = (err as { statusCode?: number })?.statusCode;
           if (status === 404 || status === 410) {
             await prisma.pushSubscription.delete({ where: { id: sub.id } }).catch(() => undefined);
+          } else if (process.env.NODE_ENV !== 'test') {
+            console.warn('[push] delivery error:', status, err instanceof Error ? err.message : err);
           }
         }
       }),
     );
+    return { vapidEnabled: true, subscriptionCount: subs.length, sent, failed };
   } catch {
-    /* non-fatal */
+    return { vapidEnabled: true, subscriptionCount: 0, sent: 0, failed: 0 };
   }
 }

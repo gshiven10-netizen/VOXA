@@ -34,6 +34,12 @@ export default function SettingsPage() {
   const [theme, setTheme] = useState<VoxaTheme>(() => getSavedTheme());
   const [pushBusy, setPushBusy] = useState(false);
   const [pushEnabled, setPushEnabled] = useState(false);
+  const [testingPush, setTestingPush] = useState(false);
+
+  const { data: pushStatus, refetch: refetchPushStatus } = useQuery({
+    queryKey: ['push', 'status'],
+    queryFn: () => api<{ enabled: boolean; publicKey: string | null; subscriptionCount: number }>('/api/v1/notifications/push/vapid-key'),
+  });
 
   useEffect(() => {
     void getPushSubscriptionState().then(setPushEnabled);
@@ -45,10 +51,12 @@ export default function SettingsPage() {
       if (pushEnabled) {
         await unsubscribeFromWebPush();
         setPushEnabled(false);
+        await refetchPushStatus();
         toast('Background push alerts turned off.', 'info');
       } else {
         const res = await subscribeToWebPush();
         setPushEnabled(res.pushSubscribed);
+        await refetchPushStatus();
         if (res.pushSubscribed) {
           toast('Background push alerts enabled!', 'success');
         } else if (res.permission === 'granted') {
@@ -61,6 +69,30 @@ export default function SettingsPage() {
       toast(err instanceof Error ? err.message : 'Could not update push notifications.', 'error');
     } finally {
       setPushBusy(false);
+    }
+  };
+
+  const sendTestPush = async () => {
+    setTestingPush(true);
+    try {
+      const subRes = await subscribeToWebPush();
+      setPushEnabled(subRes.pushSubscribed);
+      const res = await api<{ vapidEnabled: boolean; subscriptionCount: number; sent: number; failed: number }>(
+        '/api/v1/notifications/push/test',
+        { method: 'POST' },
+      );
+      await refetchPushStatus();
+      if (!res.vapidEnabled) {
+        toast('Server VAPID keys are not set in Render Environment yet.', 'error');
+      } else if (res.sent > 0) {
+        toast(`Test push sent to ${res.sent} device(s)!`, 'success');
+      } else {
+        toast(`Push could not deliver (sent: ${res.sent}, failed: ${res.failed}). Check browser permission.`, 'error');
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not send test push.', 'error');
+    } finally {
+      setTestingPush(false);
     }
   };
 
@@ -237,16 +269,33 @@ export default function SettingsPage() {
             <h2 className="flex items-center gap-2 font-display text-lg text-ink-900"><Bell size={18} className="text-teal-600" /> Notifications</h2>
             <p className="mt-1 text-sm text-ink-500">Essential call and booking alerts are always on. Choose what else you receive.</p>
           </div>
-          <Button
-            size="sm"
-            variant="outline"
-            icon={<BellRing size={14} />}
-            loading={pushBusy}
-            onClick={() => void togglePush()}
-          >
-            {pushEnabled ? 'Disable background push' : 'Enable background push'}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              icon={<BellRing size={14} />}
+              loading={pushBusy}
+              onClick={() => void togglePush()}
+            >
+              {pushEnabled ? 'Disable background push' : 'Enable background push'}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              loading={testingPush}
+              onClick={() => void sendTestPush()}
+            >
+              Send test popup
+            </Button>
+          </div>
         </div>
+        {pushStatus && (
+          <div className="mt-3 rounded-xl border border-ink-900/10 bg-cream-50 px-4 py-2.5 text-xs text-ink-600">
+            Server Web Push: <strong>{pushStatus.enabled ? 'Active' : 'Missing VAPID keys'}</strong> ·
+            This browser: <strong>{pushEnabled ? 'Subscribed' : 'Not subscribed'}</strong> ·
+            Saved devices: <strong>{pushStatus.subscriptionCount}</strong>
+          </div>
+        )}
         <div className="mt-4 space-y-3">
           {[
             { key: 'notifyBookingReminders', label: 'Appointment reminders', desc: 'A reminder before scheduled professional sessions' },

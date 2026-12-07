@@ -833,6 +833,12 @@ describe('ICE servers, Audio Circles, Contact Chat, Moods & WebRTC Analytics', (
       .send({ endpoint, keys: { p256dh: 'p256dh-key', auth: 'auth-key' } });
     expect(sub.status).toBe(201);
 
+    const testPush = await request(app)
+      .post('/api/v1/notifications/push/test')
+      .set('Authorization', `Bearer ${token}`);
+    expect(testPush.status).toBe(200);
+    expect(typeof testPush.body.data.vapidEnabled).toBe('boolean');
+
     const unsub = await request(app)
       .delete('/api/v1/notifications/push/subscribe')
       .set('Authorization', `Bearer ${token}`)

@@ -79,7 +79,8 @@ export async function subscribeToWebPush(): Promise<{ permission: NotificationPe
 
     const reg =
       (await navigator.serviceWorker.getRegistration()) ||
-      (await navigator.serviceWorker.register('/sw.js'));
+      (await navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }));
+    await reg.update().catch(() => undefined);
     await navigator.serviceWorker.ready;
 
     const existing = await reg.pushManager.getSubscription();
