@@ -205,15 +205,20 @@ model UserConnection {
 }
 
 model DirectMessage {
-  id           String         @id @default(uuid())
-  connectionId String
-  connection   UserConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  id           String          @id @default(uuid())
+  connectionId String?
+  connection   UserConnection? @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  bookingId    String?
+  booking      Booking?        @relation(fields: [bookingId], references: [id], onDelete: Cascade)
   senderId     String
-  sender       User           @relation("SentDirectMessages", fields: [senderId], references: [id], onDelete: Cascade)
+  sender       User            @relation("SentDirectMessages", fields: [senderId], references: [id], onDelete: Cascade)
   text         String
-  createdAt    DateTime       @default(now())
+  readAt       DateTime?
+  createdAt    DateTime        @default(now())
 
   @@index([connectionId, createdAt])
+  @@index([connectionId, readAt])
+  @@index([bookingId, createdAt])
 }
 
 model MoodCheckIn {
@@ -225,6 +230,7 @@ model MoodCheckIn {
   phase         String       // BEFORE | AFTER
   mood          String       // stressed | lonely | anxious | okay | calm | happy
   score         Int          @default(3)
+  note          String?
   createdAt     DateTime     @default(now())
 
   @@index([userId, createdAt])
@@ -391,6 +397,7 @@ model Booking {
 
   callSession           CallSession?
   payment               Payment?
+  messages              DirectMessage[]
 
   @@index([memberId])
   @@index([professionalProfileId, scheduledAt])

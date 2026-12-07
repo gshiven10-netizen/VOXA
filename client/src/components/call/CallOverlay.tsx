@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useCall } from '@/hooks/useCall';
 import { Avatar, Badge, Button } from '@/components/ui';
+import { containsCrisisSignal } from '@/lib/crisisSafety';
 import { cn } from '@/lib/utils';
 import type { AnonymousPeerSummary } from '@/types';
 
@@ -395,6 +396,18 @@ export function ActiveCallOverlay() {
               ))}
               <div ref={chatEndRef} />
             </div>
+            {(containsCrisisSignal(chatInput) || chatMessages.slice(-5).some((m) => containsCrisisSignal(m.text))) && (
+              <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-amber-400/35 bg-amber-500/20 px-2.5 py-1.5 text-[11px] text-amber-200">
+                <span>Need urgent support? Free 24/7 helplines:</span>
+                <button
+                  type="button"
+                  onClick={() => navigate('/crisis-support')}
+                  className="font-semibold underline"
+                >
+                  Open
+                </button>
+              </div>
+            )}
             <form onSubmit={submitChat} className="mt-1 flex gap-1.5">
               <input
                 value={chatInput}

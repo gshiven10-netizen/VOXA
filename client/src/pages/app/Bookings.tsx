@@ -1,13 +1,24 @@
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
-import { CalendarDays, CreditCard, XCircle, Phone } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { CalendarDays, CreditCard, XCircle, Phone, MessageSquare, Send, ShieldCheck, X } from 'lucide-react';
 import { api } from '@/lib/api';
+import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
 import { useCall } from '@/hooks/useCall';
-import { Avatar, Badge, Button, Card, EmptyState, PageLoader } from '@/components/ui';
+import { Avatar, Badge, Button, Card, EmptyState, Input, PageLoader } from '@/components/ui';
+import { containsCrisisSignal } from '@/lib/crisisSafety';
+import { socket } from '@/lib/socket';
 import { formatDateTime, formatINR } from '@/lib/utils';
 import type { Booking } from '@/types';
+
+interface BookingMessage {
+  id: string;
+  bookingId: string;
+  senderId: string;
+  text: string;
+  createdAt: string;
+}
 
 const bookingTone: Record<string, 'teal' | 'amber' | 'red' | 'neutral' | 'green'> = {
   PENDING: 'amber', CONFIRMED: 'green', RESCHEDULED: 'teal', CANCELLED: 'neutral', COMPLETED: 'neutral', NO_SHOW: 'red',
@@ -15,10 +26,62 @@ const bookingTone: Record<string, 'teal' | 'amber' | 'red' | 'neutral' | 'green'
 
 export default function BookingsPage() {
   const queryClient = useQueryClient();
+  const { user } = useAuth();
   const { toast } = useToast();
   const { call, startCall } = useCall();
   const [payingId, setPayingId] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [chatBooking, setChatBooking] = useState<Booking | null>(null);
+  const [messages, setMessages] = useState<BookingMessage[]>([]);
+  const [loadingMsgs, setLoadingMsgs] = useState(false);
+  const [sendingMsg, setSendingMsg] = useState(false);
+  const [draft, setDraft] = useState('');
+  const chatBookingRef = useRef<Booking | null>(null);
+  chatBookingRef.current = chatBooking;
+
+  useEffect(() => {
+    const onMsg = (raw: unknown) => {
+      const m = raw as BookingMessage;
+      if (chatBookingRef.current?.id === m.bookingId) {
+        setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
+      }
+    };
+    socket.on('booking:message', onMsg);
+    return () => {
+      socket.off('booking:message', onMsg);
+    };
+  }, []);
+
+  const openMessages = async (booking: Booking) => {
+    setChatBooking(booking);
+    setLoadingMsgs(true);
+    try {
+      const res = await api<{ items: BookingMessage[] }>(`/api/v1/bookings/${booking.id}/messages`);
+      setMessages(res.items);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not load booking messages.', 'error');
+    } finally {
+      setLoadingMsgs(false);
+    }
+  };
+
+  const sendMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!chatBooking || !draft.trim()) return;
+    setSendingMsg(true);
+    try {
+      const res = await api<{ message: BookingMessage }>(`/api/v1/bookings/${chatBooking.id}/messages`, {
+        method: 'POST',
+        body: { text: draft.trim() },
+      });
+      setMessages((prev) => (prev.some((x) => x.id === res.message.id) ? prev : [...prev, res.message]));
+      setDraft('');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not send message.', 'error');
+    } finally {
+      setSendingMsg(false);
+    }
+  };
 
   const { data, isLoading } = useQuery({
     queryKey: ['bookings'],
@@ -110,24 +173,34 @@ export default function BookingsPage() {
                       </Button>
                     )}
                     {b.status === 'CONFIRMED' && (
-                      <Button
-                        size="sm"
-                        icon={<Phone size={14} />}
-                        disabled={!!call}
-                        onClick={async () => {
-                          try {
-                            await startCall({
-                              hostId: b.professionalProfile!.user.id,
-                              hostName: b.professionalProfile?.user.profile?.displayName ?? 'Professional',
-                              sessionType: 'PROFESSIONAL_CONSULTATION',
-                            });
-                          } catch (err) {
-                            toast(err instanceof Error ? err.message : 'Could not start the session.', 'error');
-                          }
-                        }}
-                      >
-                        Join session
-                      </Button>
+                      <>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          icon={<MessageSquare size={14} />}
+                          onClick={() => void openMessages(b)}
+                        >
+                          Messages
+                        </Button>
+                        <Button
+                          size="sm"
+                          icon={<Phone size={14} />}
+                          disabled={!!call}
+                          onClick={async () => {
+                            try {
+                              await startCall({
+                                hostId: b.professionalProfile!.user.id,
+                                hostName: b.professionalProfile?.user.profile?.displayName ?? 'Professional',
+                                sessionType: 'PROFESSIONAL_CONSULTATION',
+                              });
+                            } catch (err) {
+                              toast(err instanceof Error ? err.message : 'Could not start the session.', 'error');
+                            }
+                          }}
+                        >
+                          Join session
+                        </Button>
+                      </>
                     )}
                     <Button size="sm" variant="ghost" loading={cancellingId === b.id} onClick={() => void cancel(b)} icon={<XCircle size={14} />}>
                       Cancel
@@ -158,12 +231,86 @@ export default function BookingsPage() {
                     </p>
                     <p className="text-xs text-ink-300">{b.bookingNumber} · {formatINR(b.price, b.currency)}</p>
                   </div>
-                  <Badge tone={bookingTone[b.status] ?? 'neutral'}>{b.status.toLowerCase()}</Badge>
+                  <div className="flex items-center gap-2">
+                    {b.status === 'COMPLETED' && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        icon={<MessageSquare size={14} />}
+                        onClick={() => void openMessages(b)}
+                      >
+                        Messages
+                      </Button>
+                    )}
+                    <Badge tone={bookingTone[b.status] ?? 'neutral'}>{b.status.toLowerCase()}</Badge>
+                  </div>
                 </div>
               </Card>
             ))}
           </div>
         </section>
+      )}
+
+      {chatBooking && (
+        <Card className="overflow-hidden border-teal-600/25">
+          <div className="flex items-center justify-between border-b border-ink-900/10 bg-cream-50 px-5 py-3.5">
+            <div>
+              <p className="text-sm font-semibold text-ink-900">
+                Session notes &amp; messages · {chatBooking.bookingNumber}
+              </p>
+              <p className="text-xs text-ink-500">
+                {chatBooking.professionalProfile?.user.profile?.displayName ?? 'Professional'}
+              </p>
+            </div>
+            <Button size="sm" variant="ghost" aria-label="Close booking chat" onClick={() => setChatBooking(null)}>
+              <X size={16} />
+            </Button>
+          </div>
+          <div className="h-60 space-y-2.5 overflow-y-auto px-5 py-4">
+            {loadingMsgs ? (
+              <p className="py-10 text-center text-xs text-ink-400">Loading messages…</p>
+            ) : messages.length === 0 ? (
+              <p className="py-10 text-center text-xs text-ink-400">
+                Share preparation notes or ask questions ahead of your session.
+              </p>
+            ) : (
+              messages.map((m) => {
+                const mine = m.senderId === user?.id;
+                return (
+                  <div key={m.id} className={mine ? 'text-right' : 'text-left'}>
+                    <div
+                      className={`inline-block max-w-[80%] rounded-2xl px-3.5 py-2 text-sm ${
+                        mine ? 'bg-teal-600 text-white' : 'bg-cream-100 text-ink-900'
+                      }`}
+                    >
+                      {m.text}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+          {(containsCrisisSignal(draft) || messages.some((m) => containsCrisisSignal(m.text))) && (
+            <div className="flex items-center justify-between gap-2 border-t border-amber-500/25 bg-amber-50 px-5 py-2 text-xs text-amber-900">
+              <span className="flex items-center gap-1.5">
+                <ShieldCheck size={14} className="text-amber-700" />
+                If you or someone is in immediate danger, reach out to free 24/7 crisis helplines.
+              </span>
+              <Link to="/crisis-support" className="font-semibold underline">View helplines</Link>
+            </div>
+          )}
+          <form onSubmit={(e) => void sendMessage(e)} className="flex gap-2 border-t border-ink-900/10 bg-cream-50 px-5 py-3">
+            <Input
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder="Write a message…"
+              maxLength={1000}
+            />
+            <Button type="submit" loading={sendingMsg} disabled={!draft.trim()} icon={<Send size={14} />}>
+              Send
+            </Button>
+          </form>
+        </Card>
       )}
     </div>
   );

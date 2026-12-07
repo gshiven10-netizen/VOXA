@@ -272,4 +272,111 @@ describe('Socket.IO WebRTC call signaling', () => {
       peerB.disconnect();
     }
   });
+
+  it('supports Audio Circle host mute/kick, blocked-user exclusion, and contact chat:typing', async () => {
+    const hostSock = await connectClient(callerToken);
+    const guestSock = await connectClient(hostToken);
+
+    try {
+      // Custom room created by caller -> caller is host
+      const createdPromise = waitForEvent<{ room: { id: string; hostUserId?: string | null } }>(
+        hostSock,
+        'circle:joined'
+      );
+      hostSock.emit('circle:join', { title: 'Hosted Calm Space', topic: 'Study', alias: 'HostOwl' });
+      const created = await createdPromise;
+      expect(created.room.hostUserId).toBeTruthy();
+      const customRoomId = created.room.id;
+
+      const joinedGuestPromise = waitForEvent<{ room: { id: string } }>(guestSock, 'circle:joined');
+      const peerNoticePromise = waitForEvent<{ peer: { socketId: string } }>(hostSock, 'circle:peer-joined');
+      guestSock.emit('circle:join', { roomId: customRoomId, alias: 'GuestSpark' });
+      const [, peerNotice] = await Promise.all([joinedGuestPromise, peerNoticePromise]);
+
+      // Host force-mutes guest
+      const forceMutePromise = waitForEvent<{ roomId: string }>(guestSock, 'circle:force-mute');
+      hostSock.emit('circle:mute-peer', { roomId: customRoomId, targetSocketId: peerNotice.peer.socketId });
+      const muted = await forceMutePromise;
+      expect(muted.roomId).toBe(customRoomId);
+
+      // Host kicks guest
+      const kickedPromise = waitForEvent<{ roomId: string; message: string }>(guestSock, 'circle:kicked');
+      hostSock.emit('circle:kick', { roomId: customRoomId, targetSocketId: peerNotice.peer.socketId });
+      const kicked = await kickedPromise;
+      expect(kicked.roomId).toBe(customRoomId);
+
+      // Block check prevents joining a room with a blocked participant
+      const u1 = await request(app).post('/api/v1/auth/register').send({
+        email: `cblock1.${Date.now()}@example.com`,
+        password: 'Password@123',
+        displayName: 'Block One',
+        role: 'MEMBER',
+      });
+      const u2 = await request(app).post('/api/v1/auth/register').send({
+        email: `cblock2.${Date.now()}@example.com`,
+        password: 'Password@123',
+        displayName: 'Block Two',
+        role: 'MEMBER',
+      });
+      await request(app)
+        .post('/api/v1/reports/blocks')
+        .set('Authorization', `Bearer ${u1.body.data.token}`)
+        .send({ userId: u2.body.data.user.id });
+
+      const blockedGuest = await connectClient(u2.body.data.token);
+      const blockerHost = await connectClient(u1.body.data.token);
+      try {
+        const blockerJoined = waitForEvent<{ room: { id: string } }>(blockerHost, 'circle:joined');
+        blockerHost.emit('circle:join', { roomId: 'calm-hangout' });
+        await blockerJoined;
+
+        const errPromise = waitForEvent<{ message: string }>(blockedGuest, 'circle:error');
+        blockedGuest.emit('circle:join', { roomId: 'calm-hangout' });
+        const errEvt = await errPromise;
+        expect(errEvt.message.toLowerCase()).toContain('block');
+      } finally {
+        blockedGuest.disconnect();
+        blockerHost.disconnect();
+      }
+
+      // Direct contact chat:typing relay
+      const c1 = await request(app).post('/api/v1/auth/register').send({
+        email: `type1.${Date.now()}@example.com`,
+        password: 'Password@123',
+        displayName: 'Typer 1',
+        role: 'MEMBER',
+      });
+      const c2 = await request(app).post('/api/v1/auth/register').send({
+        email: `type2.${Date.now()}@example.com`,
+        password: 'Password@123',
+        displayName: 'Typer 2',
+        role: 'MEMBER',
+      });
+      const reqConn = await request(app)
+        .post('/api/v1/users/connections')
+        .set('Authorization', `Bearer ${c1.body.data.token}`)
+        .send({ voxaId: c2.body.data.user.voxaId });
+      const connId = reqConn.body.data.connection.id as string;
+      await request(app)
+        .put(`/api/v1/users/connections/${connId}`)
+        .set('Authorization', `Bearer ${c2.body.data.token}`)
+        .send({ action: 'ACCEPT' });
+
+      const s1 = await connectClient(c1.body.data.token);
+      const s2 = await connectClient(c2.body.data.token);
+      try {
+        const typingPromise = waitForEvent<{ connectionId: string; isTyping: boolean }>(s2, 'chat:typing');
+        s1.emit('chat:typing', { connectionId: connId, isTyping: true });
+        const typingEvt = await typingPromise;
+        expect(typingEvt.connectionId).toBe(connId);
+        expect(typingEvt.isTyping).toBe(true);
+      } finally {
+        s1.disconnect();
+        s2.disconnect();
+      }
+    } finally {
+      hostSock.disconnect();
+      guestSock.disconnect();
+    }
+  });
 });

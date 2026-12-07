@@ -683,6 +683,14 @@ describe('ICE servers, Audio Circles, Contact Chat, Moods & WebRTC Analytics', (
     expect(sent.status).toBe(201);
     expect(sent.body.data.message.text).toBe('Hey Bob, free for a quiet voice chat?');
 
+    // Bob sees unreadCount === 1 before reading
+    const beforeReadConns = await request(app)
+      .get('/api/v1/users/connections')
+      .set('Authorization', `Bearer ${bobToken}`);
+    expect(beforeReadConns.status).toBe(200);
+    expect(beforeReadConns.body.data.totalUnreadMessages).toBe(1);
+    expect(beforeReadConns.body.data.contacts[0].unreadCount).toBe(1);
+
     const history = await request(app)
       .get(`/api/v1/users/connections/${connectionId}/messages`)
       .set('Authorization', `Bearer ${bobToken}`);
@@ -690,13 +698,19 @@ describe('ICE servers, Audio Circles, Contact Chat, Moods & WebRTC Analytics', (
     expect(history.body.data.items).toHaveLength(1);
     expect(history.body.data.items[0].text).toBe('Hey Bob, free for a quiet voice chat?');
 
+    // Unread drops to 0 after Bob opens messages
+    const afterReadConns = await request(app)
+      .get('/api/v1/users/connections')
+      .set('Authorization', `Bearer ${bobToken}`);
+    expect(afterReadConns.body.data.totalUnreadMessages).toBe(0);
+
     const forbidden = await request(app)
       .get(`/api/v1/users/connections/${connectionId}/messages`)
       .set('Authorization', `Bearer ${member2Token}`);
     expect(forbidden.status).toBe(403);
   });
 
-  it('records before/after mood check-ins and includes moodSummary + webrtc analytics', async () => {
+  it('records before/after mood check-ins with notes, GET /moods, booking messages & webrtc analytics', async () => {
     const before = await request(app)
       .post('/api/v1/users/mood')
       .set('Authorization', `Bearer ${memberToken}`)
@@ -706,8 +720,14 @@ describe('ICE servers, Audio Circles, Contact Chat, Moods & WebRTC Analytics', (
     const after = await request(app)
       .post('/api/v1/users/mood')
       .set('Authorization', `Bearer ${memberToken}`)
-      .send({ phase: 'AFTER', mood: 'Much lighter', score: 5 });
+      .send({ phase: 'AFTER', mood: 'Much lighter', score: 5, note: 'Felt truly heard today' });
     expect(after.status).toBe(201);
+
+    const moodsList = await request(app)
+      .get('/api/v1/users/moods')
+      .set('Authorization', `Bearer ${memberToken}`);
+    expect(moodsList.status).toBe(200);
+    expect(moodsList.body.data.items.some((m: { note?: string }) => m.note === 'Felt truly heard today')).toBe(true);
 
     const dash = await request(app)
       .get('/api/v1/users/me/dashboard')
@@ -716,6 +736,43 @@ describe('ICE servers, Audio Circles, Contact Chat, Moods & WebRTC Analytics', (
     expect(dash.body.data.moodSummary.totalCheckins).toBeGreaterThanOrEqual(2);
     expect(dash.body.data.moodSummary.feltLighterCount).toBeGreaterThanOrEqual(1);
     expect(dash.body.data.moodSummary.latestMood).toBe('Much lighter');
+
+    // Pre-booking chat on confirmed booking
+    const pros = await request(app).get('/api/v1/professionals').set('Authorization', `Bearer ${memberToken}`);
+    const pro = pros.body.data.items[0];
+    const future = new Date(Date.now() + 14 * 24 * 3600 * 1000).toISOString();
+    const booking = await request(app)
+      .post('/api/v1/bookings')
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({ professionalProfileId: pro.id, scheduledAt: future });
+    if (booking.status === 201) {
+      const bookingId = booking.body.data.id as string;
+      const intent = await request(app)
+        .post('/api/v1/payments/create-intent')
+        .set('Authorization', `Bearer ${memberToken}`)
+        .send({ bookingId });
+      await request(app)
+        .post('/api/v1/payments/demo-confirm')
+        .set('Authorization', `Bearer ${memberToken}`)
+        .send({ paymentId: intent.body.data.paymentId });
+
+      const postMsg = await request(app)
+        .post(`/api/v1/bookings/${bookingId}/messages`)
+        .set('Authorization', `Bearer ${memberToken}`)
+        .send({ text: 'Looking forward to discussing work-life boundaries.' });
+      expect(postMsg.status).toBe(201);
+
+      const readMsg = await request(app)
+        .get(`/api/v1/bookings/${bookingId}/messages`)
+        .set('Authorization', `Bearer ${proToken}`);
+      expect(readMsg.status).toBe(200);
+      expect(readMsg.body.data.items).toHaveLength(1);
+
+      const outsiderRead = await request(app)
+        .get(`/api/v1/bookings/${bookingId}/messages`)
+        .set('Authorization', `Bearer ${member2Token}`);
+      expect(outsiderRead.status).toBe(403);
+    }
 
     const overview = await request(app)
       .get('/api/v1/admin/overview')

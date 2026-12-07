@@ -1,22 +1,32 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
+  Flag,
   Hand,
   Headphones,
   MessageSquare,
   Mic,
   MicOff,
+  Music,
   PhoneOff,
   Plus,
   Radio,
   Send,
   Shield,
+  ShieldCheck,
+  UserX,
   Users,
   Volume2,
 } from 'lucide-react';
-import { Badge, Button, Card, Input } from '@/components/ui';
+import { Badge, Button, Card, Input, Modal, Textarea } from '@/components/ui';
 import { MicTestWidget } from '@/components/call/MicTestWidget';
+import { useAuth } from '@/hooks/useAuth';
 import { useCall } from '@/hooks/useCall';
+import { useToast } from '@/hooks/useToast';
 import { api } from '@/lib/api';
+import { AmbientSoundPlayer, type AmbientPreset } from '@/lib/ambientSound';
+import { containsCrisisSignal } from '@/lib/crisisSafety';
+import { createStreamLevelMonitor } from '@/lib/soundCues';
 import { getSocket, socket } from '@/lib/socket';
 import { createMaskedVoiceStream } from '@/lib/voiceMask';
 
@@ -26,6 +36,7 @@ interface AudioCircleSummary {
   topic: string;
   isStanding: boolean;
   maxParticipants: number;
+  hostUserId?: string | null;
   participantCount: number;
 }
 
@@ -52,7 +63,9 @@ const FALLBACK_ICE: RTCIceServer[] = [
 ];
 
 export default function AudioCirclesPage() {
+  const { user } = useAuth();
   const { call, voiceMaskEnabled, setVoiceMaskEnabled } = useCall();
+  const { toast } = useToast();
   const [rooms, setRooms] = useState<AudioCircleSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [aliasInput, setAliasInput] = useState('');
@@ -68,6 +81,10 @@ export default function AudioCirclesPage() {
   const [joining, setJoining] = useState(false);
   const [error, setError] = useState('');
   const [audioBlocked, setAudioBlocked] = useState(false);
+  const [speakingMap, setSpeakingMap] = useState<Record<string, boolean>>({});
+  const [ambientPreset, setAmbientPreset] = useState<AmbientPreset>('off');
+  const [reportPeer, setReportPeer] = useState<CirclePeer | null>(null);
+  const [reportText, setReportText] = useState('');
 
   const [chatMessages, setChatMessages] = useState<CircleChatMessage[]>([]);
   const [chatDraft, setChatDraft] = useState('');
@@ -79,6 +96,8 @@ export default function AudioCirclesPage() {
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const audioElsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const monitorsRef = useRef<Map<string, { sample: () => number; stop: () => void }>>(new Map());
+  const ambientPlayerRef = useRef<AmbientSoundPlayer | null>(null);
   const iceServersRef = useRef<RTCIceServer[]>(FALLBACK_ICE);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -103,6 +122,33 @@ export default function AudioCirclesPage() {
     return iceServersRef.current;
   }, []);
 
+  useEffect(() => {
+    if (!activeRoom) {
+      setSpeakingMap({});
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const next: Record<string, boolean> = {};
+      monitorsRef.current.forEach((m, key) => {
+        next[key] = m.sample() > 0.08;
+      });
+      setSpeakingMap(next);
+    }, 150);
+    return () => window.clearInterval(timer);
+  }, [activeRoom]);
+
+  const changeAmbient = (preset: AmbientPreset) => {
+    setAmbientPreset(preset);
+    if (!ambientPlayerRef.current) {
+      ambientPlayerRef.current = new AmbientSoundPlayer();
+    }
+    if (preset === 'off') {
+      ambientPlayerRef.current.stop();
+    } else {
+      ambientPlayerRef.current.start(preset);
+    }
+  };
+
   const cleanupPeerConnection = useCallback((socketId: string) => {
     const pc = pcsRef.current.get(socketId);
     if (pc) {
@@ -111,6 +157,8 @@ export default function AudioCirclesPage() {
       pc.close();
       pcsRef.current.delete(socketId);
     }
+    monitorsRef.current.get(socketId)?.stop();
+    monitorsRef.current.delete(socketId);
     pendingIceRef.current.delete(socketId);
     const audioEl = audioElsRef.current.get(socketId);
     if (audioEl) {
@@ -123,6 +171,10 @@ export default function AudioCirclesPage() {
 
   const cleanupAllMedia = useCallback(() => {
     Array.from(pcsRef.current.keys()).forEach((sid) => cleanupPeerConnection(sid));
+    monitorsRef.current.forEach((m) => m.stop());
+    monitorsRef.current.clear();
+    ambientPlayerRef.current?.stop();
+    setAmbientPreset('off');
     maskCleanupRef.current?.();
     maskCleanupRef.current = null;
     rawStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -142,6 +194,8 @@ export default function AudioCirclesPage() {
     }
     audio.srcObject = stream;
     audio.play().catch(() => setAudioBlocked(true));
+    monitorsRef.current.get(peerSocketId)?.stop();
+    monitorsRef.current.set(peerSocketId, createStreamLevelMonitor(stream));
   }, []);
 
   const createPeerConnection = useCallback(
@@ -312,6 +366,26 @@ export default function AudioCirclesPage() {
       cleanupAllMedia();
     };
 
+    const onForceMute = () => {
+      localStreamRef.current?.getAudioTracks().forEach((t) => {
+        t.enabled = false;
+      });
+      rawStreamRef.current?.getAudioTracks().forEach((t) => {
+        t.enabled = false;
+      });
+      setIsMuted(true);
+      toast('The room host muted your microphone.', 'info');
+    };
+
+    const onKicked = ({ message }: { message?: string }) => {
+      cleanupAllMedia();
+      setActiveRoom(null);
+      setSelfSocketId(null);
+      setPeers([]);
+      setChatMessages([]);
+      setError(message || 'You were removed from the Audio Circle.');
+    };
+
     s.on('circles:updated', onCirclesUpdated);
     s.on('circle:joined', onCircleJoined);
     s.on('circle:peer-joined', onPeerJoined);
@@ -320,6 +394,8 @@ export default function AudioCirclesPage() {
     s.on('circle:peer-state', onPeerState);
     s.on('circle:chat', onChat);
     s.on('circle:error', onCircleError);
+    s.on('circle:force-mute', onForceMute);
+    s.on('circle:kicked', onKicked);
 
     return () => {
       s.off('circles:updated', onCirclesUpdated);
@@ -330,12 +406,14 @@ export default function AudioCirclesPage() {
       s.off('circle:peer-state', onPeerState);
       s.off('circle:chat', onChat);
       s.off('circle:error', onCircleError);
+      s.off('circle:force-mute', onForceMute);
+      s.off('circle:kicked', onKicked);
       if (activeRoomRef.current) {
         s.emit('circle:leave');
       }
       cleanupAllMedia();
     };
-  }, [cleanupAllMedia, cleanupPeerConnection, createPeerConnection, flushPendingIce]);
+  }, [cleanupAllMedia, cleanupPeerConnection, createPeerConnection, flushPendingIce, toast]);
 
   const joinRoom = async (opts: { roomId?: string; title?: string; topic?: string }) => {
     if (call && call.phase !== 'ended') {
@@ -372,6 +450,9 @@ export default function AudioCirclesPage() {
       } else {
         localStreamRef.current = rawStream;
       }
+
+      monitorsRef.current.get('self')?.stop();
+      monitorsRef.current.set('self', createStreamLevelMonitor(rawStream));
 
       setIsMuted(false);
       setHandRaised(false);
@@ -444,6 +525,27 @@ export default function AudioCirclesPage() {
     setNewTopic('');
   };
 
+  const submitPeerReport = async () => {
+    if (!reportPeer || reportText.trim().length < 5) return;
+    try {
+      await api('/api/v1/reports', {
+        method: 'POST',
+        body: {
+          reportedUserId: reportPeer.userId,
+          category: 'HARASSMENT',
+          description: reportText.trim(),
+        },
+      });
+      toast('Report submitted to our safety team.', 'success');
+      setReportPeer(null);
+      setReportText('');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not submit report.', 'error');
+    }
+  };
+
+  const isHost = !!activeRoom?.hostUserId && activeRoom.hostUserId === user?.id;
+
   return (
     <div className="mx-auto max-w-5xl space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -496,14 +598,22 @@ export default function AudioCirclesPage() {
             )}
 
             <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3">
-              <div className="flex items-center justify-between rounded-2xl border border-teal-600/30 bg-teal-50/60 p-4">
+              <div
+                className={`flex items-center justify-between rounded-2xl border bg-teal-50/60 p-4 transition-shadow ${
+                  speakingMap.self && !isMuted ? 'border-emerald-500 ring-2 ring-emerald-400/50' : 'border-teal-600/30'
+                }`}
+              >
                 <div className="flex items-center gap-3">
                   <div className="grid h-10 w-10 place-items-center rounded-full bg-teal-600 text-white">
                     <Headphones size={18} />
                   </div>
                   <div>
-                    <p className="text-sm font-medium text-ink-900">{aliasInput.trim() || 'You'}</p>
-                    <p className="text-xs text-ink-500">{isMuted ? 'Muted' : 'Mic live'}</p>
+                    <p className="text-sm font-medium text-ink-900">
+                      {aliasInput.trim() || 'You'} {isHost && <span className="text-[10px] font-semibold text-teal-700">(Host)</span>}
+                    </p>
+                    <p className="text-xs text-ink-500">
+                      {isMuted ? 'Muted' : speakingMap.self ? 'Speaking…' : 'Mic live'}
+                    </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -516,33 +626,78 @@ export default function AudioCirclesPage() {
                 </div>
               </div>
 
-              {peers.map((peer) => (
-                <div
-                  key={peer.socketId}
-                  className="flex items-center justify-between rounded-2xl border border-ink-900/10 bg-cream-50 p-4"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="grid h-10 w-10 place-items-center rounded-full bg-ink-900/10 text-ink-700">
-                      <Users size={17} />
+              {peers.map((peer) => {
+                const speaking = !!speakingMap[peer.socketId] && !peer.isMuted;
+                return (
+                  <div
+                    key={peer.socketId}
+                    className={`flex items-center justify-between rounded-2xl border bg-cream-50 p-4 transition-shadow ${
+                      speaking ? 'border-emerald-500 ring-2 ring-emerald-400/50' : 'border-ink-900/10'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-ink-900/10 text-ink-700">
+                        <Users size={17} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-ink-900">{peer.alias}</p>
+                        <p className="text-xs text-ink-500">
+                          {peer.isMuted ? 'Muted' : speaking ? 'Speaking…' : 'Listening'}
+                        </p>
+                      </div>
                     </div>
-                    <div>
-                      <p className="text-sm font-medium text-ink-900">{peer.alias}</p>
-                      <p className="text-xs text-ink-500">{peer.isMuted ? 'Listening' : 'Speaking'}</p>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {peer.handRaised && <Hand size={15} className="text-amber-600" />}
+                      {peer.isMuted ? (
+                        <MicOff size={15} className="text-ink-400" />
+                      ) : (
+                        <Mic size={15} className="text-emerald-600" />
+                      )}
+                      {isHost && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              (getSocket() ?? socket)?.emit('circle:mute-peer', {
+                                roomId: activeRoom.id,
+                                targetSocketId: peer.socketId,
+                              })
+                            }
+                            title="Mute participant"
+                            className="rounded-md p-1 text-ink-400 hover:bg-ink-900/10 hover:text-ink-700"
+                          >
+                            <MicOff size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              (getSocket() ?? socket)?.emit('circle:kick', {
+                                roomId: activeRoom.id,
+                                targetSocketId: peer.socketId,
+                              })
+                            }
+                            title="Remove from room"
+                            className="rounded-md p-1 text-red-400 hover:bg-red-50 hover:text-red-600"
+                          >
+                            <UserX size={13} />
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setReportPeer(peer)}
+                        title={`Report ${peer.alias}`}
+                        className="rounded-md p-1 text-ink-400 hover:bg-ink-900/10 hover:text-red-600"
+                      >
+                        <Flag size={13} />
+                      </button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    {peer.handRaised && <Hand size={16} className="text-amber-600" />}
-                    {peer.isMuted ? (
-                      <MicOff size={16} className="text-ink-400" />
-                    ) : (
-                      <Mic size={16} className="text-emerald-600" />
-                    )}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 border-t border-ink-900/10 pt-4">
+            <div className="flex flex-wrap items-center gap-2 border-t border-ink-900/10 pt-4">
               <Button
                 variant={isMuted ? 'outline' : 'secondary'}
                 icon={isMuted ? <MicOff size={16} /> : <Mic size={16} />}
@@ -557,6 +712,21 @@ export default function AudioCirclesPage() {
               >
                 {handRaised ? 'Lower hand' : 'Raise hand'}
               </Button>
+              <label className="flex items-center gap-1.5 rounded-xl border border-ink-900/10 bg-cream-50 px-3 py-1.5 text-xs text-ink-700">
+                <Music size={14} className="text-teal-600" />
+                <span>Ambient:</span>
+                <select
+                  value={ambientPreset}
+                  onChange={(e) => changeAmbient(e.target.value as AmbientPreset)}
+                  className="bg-transparent font-medium text-ink-900 focus:outline-none"
+                  aria-label="Background ambient sound"
+                >
+                  <option value="off">Off</option>
+                  <option value="rain">Soft Rain</option>
+                  <option value="brown">Brown Noise</option>
+                  <option value="warm">Warm Pad</option>
+                </select>
+              </label>
               <Button variant="danger" icon={<PhoneOff size={16} />} onClick={leaveRoom} className="ml-auto">
                 Leave circle
               </Button>
@@ -593,6 +763,15 @@ export default function AudioCirclesPage() {
               )}
               <div ref={chatEndRef} />
             </div>
+            {(containsCrisisSignal(chatDraft) || chatMessages.slice(-5).some((m) => containsCrisisSignal(m.text))) && (
+              <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-amber-500/25 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                <span className="flex items-center gap-1">
+                  <ShieldCheck size={13} className="shrink-0 text-amber-700" />
+                  Need urgent help?
+                </span>
+                <Link to="/crisis-support" className="font-semibold underline">24/7 helplines</Link>
+              </div>
+            )}
             <form onSubmit={sendRoomChat} className="flex gap-2 border-t border-ink-900/10 pt-3">
               <Input
                 value={chatDraft}
@@ -696,6 +875,26 @@ export default function AudioCirclesPage() {
           )}
         </div>
       )}
+
+      <Modal open={!!reportPeer} onClose={() => setReportPeer(null)} title={`Report ${reportPeer?.alias ?? 'participant'}`}>
+        <div className="space-y-4">
+          <p className="text-sm text-ink-600">
+            Let our safety team know what happened. We never expose your identity to the reported participant.
+          </p>
+          <Textarea
+            rows={3}
+            value={reportText}
+            onChange={(e) => setReportText(e.target.value)}
+            placeholder="Describe the concern (min 5 characters)…"
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setReportPeer(null)}>Cancel</Button>
+            <Button variant="danger" disabled={reportText.trim().length < 5} onClick={() => void submitPeerReport()}>
+              Submit report
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

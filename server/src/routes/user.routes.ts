@@ -347,14 +347,38 @@ router.get('/connections', requireAuth, async (req: AuthenticatedRequest, res: R
       isOnline: isUserOnline(u.id),
     });
 
+    const acceptedIds = rows.filter((r) => r.status === ConnectionStatus.ACCEPTED).map((r) => r.id);
+    const unreadGroups = acceptedIds.length
+      ? await prisma.directMessage.groupBy({
+          by: ['connectionId'],
+          where: {
+            connectionId: { in: acceptedIds },
+            senderId: { not: userId },
+            readAt: null,
+          },
+          _count: true,
+        })
+      : [];
+    const unreadMap = new Map<string, number>();
+    for (const g of unreadGroups) {
+      if (g.connectionId) unreadMap.set(g.connectionId, g._count);
+    }
+
     const contacts = rows
       .filter((r) => r.status === ConnectionStatus.ACCEPTED)
       .map((r) => {
         const peer = r.requesterId === userId ? r.recipient : r.requester;
         if (!peer.isActive) return null;
-        return { connectionId: r.id, connectedAt: r.updatedAt, user: formatPeer(peer) };
+        return {
+          connectionId: r.id,
+          connectedAt: r.updatedAt,
+          unreadCount: unreadMap.get(r.id) ?? 0,
+          user: formatPeer(peer),
+        };
       })
-      .filter(Boolean);
+      .filter((c): c is NonNullable<typeof c> => c !== null);
+
+    const totalUnreadMessages = contacts.reduce((sum, c) => sum + c.unreadCount, 0);
 
     const incomingRequests = rows
       .filter((r) => r.status === ConnectionStatus.PENDING && r.recipientId === userId && r.requester.isActive)
@@ -366,7 +390,7 @@ router.get('/connections', requireAuth, async (req: AuthenticatedRequest, res: R
 
     res.json({
       success: true,
-      data: { contacts, incomingRequests, outgoingRequests },
+      data: { contacts, incomingRequests, outgoingRequests, totalUnreadMessages },
     });
   } catch (err) {
     next(err);
@@ -565,14 +589,41 @@ router.get('/connections/:id/messages', requireAuth, async (req: AuthenticatedRe
       throw new AppError('Unauthorized.', 403);
     }
 
-    const items = await prisma.directMessage.findMany({
-      where: { connectionId: connection.id },
-      orderBy: { createdAt: 'asc' },
-      take: 100,
-      select: { id: true, connectionId: true, senderId: true, text: true, createdAt: true },
-    });
+    const [items] = await Promise.all([
+      prisma.directMessage.findMany({
+        where: { connectionId: connection.id },
+        orderBy: { createdAt: 'asc' },
+        take: 100,
+        select: { id: true, connectionId: true, senderId: true, text: true, readAt: true, createdAt: true },
+      }),
+      prisma.directMessage.updateMany({
+        where: { connectionId: connection.id, senderId: { not: userId }, readAt: null },
+        data: { readAt: new Date() },
+      }),
+    ]);
 
     res.json({ success: true, data: { items } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/users/connections/:id/read - mark incoming direct messages read
+router.post('/connections/:id/read', requireAuth, async (req: AuthenticatedRequest, res: Response, next) => {
+  try {
+    const userId = req.user!.id;
+    const connection = await prisma.userConnection.findUnique({ where: { id: req.params.id } });
+    if (!connection || connection.status !== ConnectionStatus.ACCEPTED) {
+      throw new AppError('Accepted contact connection not found.', 404);
+    }
+    if (connection.requesterId !== userId && connection.recipientId !== userId) {
+      throw new AppError('Unauthorized.', 403);
+    }
+    await prisma.directMessage.updateMany({
+      where: { connectionId: connection.id, senderId: { not: userId }, readAt: null },
+      data: { readAt: new Date() },
+    });
+    res.json({ success: true });
   } catch (err) {
     next(err);
   }
@@ -618,6 +669,7 @@ router.post('/mood', requireAuth, async (req: AuthenticatedRequest, res: Respons
       mood: z.string().min(2).max(24),
       score: z.number().int().min(1).max(5).default(3),
       callSessionId: z.string().uuid().optional(),
+      note: z.string().trim().max(240).optional(),
     });
     const body = schema.parse(req.body);
     const checkIn = await prisma.moodCheckIn.create({
@@ -627,9 +679,25 @@ router.post('/mood', requireAuth, async (req: AuthenticatedRequest, res: Respons
         mood: body.mood,
         score: body.score,
         callSessionId: body.callSessionId,
+        note: body.note || undefined,
       },
     });
     res.status(201).json({ success: true, data: { checkIn } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/users/moods - mood check-in timeline for trend chart
+router.get('/moods', requireAuth, async (req: AuthenticatedRequest, res: Response, next) => {
+  try {
+    const items = await prisma.moodCheckIn.findMany({
+      where: { userId: req.user!.id },
+      orderBy: { createdAt: 'desc' },
+      take: 30,
+      select: { id: true, phase: true, mood: true, score: true, note: true, callSessionId: true, createdAt: true },
+    });
+    res.json({ success: true, data: { items } });
   } catch (err) {
     next(err);
   }

@@ -25,24 +25,25 @@ export interface AudioCircleRoom {
   isStanding: boolean;
   maxParticipants: number;
   participants: Map<string, CircleParticipant>;
+  hostUserId: string | null;
 }
 
 const audioCircles = new Map<string, AudioCircleRoom>([
   [
     'late-night-study',
-    { id: 'late-night-study', title: 'Late-Night Study & Co-Work', topic: 'Study & Focus', isStanding: true, maxParticipants: 6, participants: new Map() },
+    { id: 'late-night-study', title: 'Late-Night Study & Co-Work', topic: 'Study & Focus', isStanding: true, maxParticipants: 6, hostUserId: null, participants: new Map() },
   ],
   [
     'career-vent',
-    { id: 'career-vent', title: 'Career & Placement Vent', topic: 'Career Stress', isStanding: true, maxParticipants: 6, participants: new Map() },
+    { id: 'career-vent', title: 'Career & Placement Vent', topic: 'Career Stress', isStanding: true, maxParticipants: 6, hostUserId: null, participants: new Map() },
   ],
   [
     'music-chill',
-    { id: 'music-chill', title: 'Music, Stories & Chill', topic: 'Music & Books', isStanding: true, maxParticipants: 6, participants: new Map() },
+    { id: 'music-chill', title: 'Music, Stories & Chill', topic: 'Music & Books', isStanding: true, maxParticipants: 6, hostUserId: null, participants: new Map() },
   ],
   [
     'calm-hangout',
-    { id: 'calm-hangout', title: 'Calm Evening Hangout', topic: 'General Empathy', isStanding: true, maxParticipants: 6, participants: new Map() },
+    { id: 'calm-hangout', title: 'Calm Evening Hangout', topic: 'General Empathy', isStanding: true, maxParticipants: 6, hostUserId: null, participants: new Map() },
   ],
 ]);
 
@@ -53,6 +54,7 @@ export function listAudioCircles() {
     topic: r.topic,
     isStanding: r.isStanding,
     maxParticipants: r.maxParticipants,
+    hostUserId: r.hostUserId,
     participantCount: r.participants.size,
   }));
 }
@@ -177,6 +179,7 @@ export function initSocketServer(httpServer: HttpServer): Server {
 
     registerCallHandlers(socket);
     registerCircleHandlers(socket);
+    registerChatHandlers(socket);
   });
 
   return io;
@@ -482,11 +485,15 @@ function registerCircleHandlers(socket: Socket) {
 
   const leaveAllCircles = () => {
     for (const [roomId, room] of audioCircles) {
-      if (room.participants.delete(socket.id)) {
+      const removed = room.participants.get(socket.id);
+      if (removed && room.participants.delete(socket.id)) {
         socket.leave(`circle:${roomId}`);
         socket.to(`circle:${roomId}`).emit('circle:peer-left', { socketId: socket.id, roomId });
         if (!room.isStanding && room.participants.size === 0) {
           audioCircles.delete(roomId);
+        } else if (room.hostUserId === removed.userId) {
+          const nextHost = room.participants.values().next().value as CircleParticipant | undefined;
+          room.hostUserId = nextHost?.userId ?? null;
         }
       }
     }
@@ -510,6 +517,7 @@ function registerCircleHandlers(socket: Socket) {
           topic: (data.topic?.trim() || 'Open Chat').slice(0, 32),
           isStanding: false,
           maxParticipants: 6,
+          hostUserId: user.id,
           participants: new Map(),
         });
       }
@@ -518,6 +526,23 @@ function registerCircleHandlers(socket: Socket) {
       if (room.participants.size >= room.maxParticipants) {
         socket.emit('circle:error', { message: 'This Audio Circle is currently full (max 6).' });
         return;
+      }
+
+      const existingPeers = Array.from(room.participants.values());
+      if (existingPeers.length > 0) {
+        const peerIds = existingPeers.map((p) => p.userId);
+        const blockCount = await prisma.blockedUser.count({
+          where: {
+            OR: [
+              { blockerId: user.id, blockedId: { in: peerIds } },
+              { blockerId: { in: peerIds }, blockedId: user.id },
+            ],
+          },
+        });
+        if (blockCount > 0) {
+          socket.emit('circle:error', { message: 'Cannot join this circle because a participant is on your block list.' });
+          return;
+        }
       }
 
       const profile = await prisma.userProfile.findUnique({
@@ -529,7 +554,6 @@ function registerCircleHandlers(socket: Socket) {
         profile?.anonymousName ||
         `Peer_${user.id.slice(0, 4)}`;
 
-      const existingPeers = Array.from(room.participants.values());
       const me: CircleParticipant = {
         socketId: socket.id,
         userId: user.id,
@@ -546,6 +570,7 @@ function registerCircleHandlers(socket: Socket) {
           title: room.title,
           topic: room.topic,
           maxParticipants: room.maxParticipants,
+          hostUserId: room.hostUserId,
         },
         selfSocketId: socket.id,
         peers: existingPeers,
@@ -612,5 +637,62 @@ function registerCircleHandlers(socket: Socket) {
       text,
       at: Date.now(),
     });
+  });
+
+  // Host moderation: mute a peer or remove them from custom room
+  socket.on('circle:mute-peer', (data: { roomId: string; targetSocketId: string }) => {
+    const room = audioCircles.get(data?.roomId);
+    if (!room || room.hostUserId !== user.id) return;
+    const target = room.participants.get(data.targetSocketId);
+    if (!target) return;
+    target.isMuted = true;
+    io?.to(data.targetSocketId).emit('circle:force-mute', { roomId: room.id });
+    io?.to(`circle:${room.id}`).emit('circle:peer-state', {
+      socketId: data.targetSocketId,
+      isMuted: true,
+      handRaised: target.handRaised,
+    });
+  });
+
+  socket.on('circle:kick', (data: { roomId: string; targetSocketId: string }) => {
+    const room = audioCircles.get(data?.roomId);
+    if (!room || room.hostUserId !== user.id) return;
+    if (data.targetSocketId === socket.id) return;
+    const target = room.participants.get(data.targetSocketId);
+    if (!target) return;
+
+    room.participants.delete(data.targetSocketId);
+    const targetSocket = io?.sockets.sockets.get(data.targetSocketId);
+    targetSocket?.leave(`circle:${room.id}`);
+    io?.to(data.targetSocketId).emit('circle:kicked', {
+      roomId: room.id,
+      message: 'The room host removed you from this Audio Circle.',
+    });
+    io?.to(`circle:${room.id}`).emit('circle:peer-left', { socketId: data.targetSocketId, roomId: room.id });
+    io?.emit('circles:updated', listAudioCircles());
+  });
+}
+
+function registerChatHandlers(socket: Socket) {
+  const user = socket.data.user as SocketUserData;
+
+  socket.on('chat:typing', async (data: { connectionId: string; isTyping: boolean }) => {
+    try {
+      if (!data?.connectionId || typeof data.connectionId !== 'string') return;
+      const conn = await prisma.userConnection.findUnique({
+        where: { id: data.connectionId },
+        select: { status: true, requesterId: true, recipientId: true },
+      });
+      if (!conn || conn.status !== 'ACCEPTED') return;
+      if (conn.requesterId !== user.id && conn.recipientId !== user.id) return;
+      const otherId = conn.requesterId === user.id ? conn.recipientId : conn.requesterId;
+      emitToUser(otherId, 'chat:typing', {
+        connectionId: data.connectionId,
+        senderId: user.id,
+        isTyping: !!data.isTyping,
+      });
+    } catch {
+      /* ignore */
+    }
   });
 }

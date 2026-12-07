@@ -5,7 +5,7 @@ import { Star, ShieldCheck, Smile } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
-import { Button, Card, Field, PageLoader, Textarea, Avatar } from '@/components/ui';
+import { Button, Card, Field, Input, PageLoader, Textarea, Avatar } from '@/components/ui';
 import { cn, formatDuration, timeAgo } from '@/lib/utils';
 import type { CallSession } from '@/types';
 
@@ -28,6 +28,7 @@ export default function SessionFeedbackPage() {
   const [review, setReview] = useState('');
   const [privateNote, setPrivateNote] = useState('');
   const [afterMood, setAfterMood] = useState<(typeof AFTER_MOODS)[number] | null>(null);
+  const [moodNote, setMoodNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const { data: session, isLoading } = useQuery({
@@ -75,6 +76,7 @@ export default function SessionFeedbackPage() {
             mood: afterMood.label,
             score: afterMood.score,
             callSessionId: session.id,
+            note: moodNote.trim() || undefined,
           },
         }).catch(() => undefined);
       }
@@ -197,6 +199,16 @@ export default function SessionFeedbackPage() {
               );
             })}
           </div>
+          {afterMood && (
+            <div className="mt-2.5">
+              <Input
+                value={moodNote}
+                onChange={(e) => setMoodNote(e.target.value)}
+                placeholder="Optional 1-line reflection note for yourself (private)…"
+                maxLength={240}
+              />
+            </div>
+          )}
         </div>
 
         <Button className="mt-6 w-full" size="lg" onClick={() => void submit()} loading={submitting} disabled={rating === 0}>

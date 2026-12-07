@@ -25,9 +25,12 @@ import {
   Menu,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/hooks/useAuth';
 import { useNotifications } from '@/hooks/useNotifications';
+import { api } from '@/lib/api';
+import { socket } from '@/lib/socket';
 import { cn } from '@/lib/utils';
 import { Avatar } from '@/components/ui';
 import { IncomingCallListener, ActiveCallOverlay } from '@/components/call/CallOverlay';
@@ -92,6 +95,26 @@ export function AppLayout() {
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
   const { unreadCount } = useNotifications(!!user);
+  const queryClient = useQueryClient();
+
+  const { data: connSummary } = useQuery({
+    queryKey: ['connections', 'unread'],
+    queryFn: () => api<{ totalUnreadMessages?: number }>('/api/v1/users/connections'),
+    enabled: !!user && user.role !== 'ADMIN',
+    staleTime: 20_000,
+  });
+
+  useEffect(() => {
+    const onMsg = () => {
+      void queryClient.invalidateQueries({ queryKey: ['connections'] });
+    };
+    socket.on('chat:message', onMsg);
+    return () => {
+      socket.off('chat:message', onMsg);
+    };
+  }, [queryClient]);
+
+  const unreadChatCount = connSummary?.totalUnreadMessages ?? 0;
 
   const nav = navByRole[user?.role ?? 'MEMBER'] ?? navByRole.MEMBER;
 
@@ -131,6 +154,9 @@ export function AppLayout() {
                 </span>
                 {item.to === '/notifications' && unreadCount > 0 && (
                   <span className="rounded-full bg-teal-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">{unreadCount}</span>
+                )}
+                {item.to === '/contacts' && unreadChatCount > 0 && (
+                  <span className="rounded-full bg-teal-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">{unreadChatCount}</span>
                 )}
               </NavLink>
             ))}

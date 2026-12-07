@@ -352,4 +352,73 @@ router.put('/:id/status', requireAuth, async (req: AuthenticatedRequest, res: Re
   }
 });
 
+async function loadAuthorizedBookingForChat(bookingId: string, userId: string) {
+  const booking = await prisma.booking.findUnique({
+    where: { id: bookingId },
+    select: {
+      id: true,
+      memberId: true,
+      status: true,
+      professionalProfile: { select: { userId: true } },
+    },
+  });
+  if (!booking) throw new AppError('Booking not found.', 404);
+  const isMember = booking.memberId === userId;
+  const isPro = booking.professionalProfile.userId === userId;
+  if (!isMember && !isPro) {
+    throw new AppError('You do not have access to messages for this booking.', 403);
+  }
+  return { booking, otherUserId: isMember ? booking.professionalProfile.userId : booking.memberId };
+}
+
+// GET /api/v1/bookings/:id/messages - pre-session & follow-up messages for confirmed/completed bookings
+router.get('/:id/messages', requireAuth, async (req: AuthenticatedRequest, res: Response, next) => {
+  try {
+    const userId = req.user!.id;
+    const { booking } = await loadAuthorizedBookingForChat(req.params.id, userId);
+    const [items] = await Promise.all([
+      prisma.directMessage.findMany({
+        where: { bookingId: booking.id },
+        orderBy: { createdAt: 'asc' },
+        take: 100,
+        select: { id: true, bookingId: true, senderId: true, text: true, readAt: true, createdAt: true },
+      }),
+      prisma.directMessage.updateMany({
+        where: { bookingId: booking.id, senderId: { not: userId }, readAt: null },
+        data: { readAt: new Date() },
+      }),
+    ]);
+    res.json({ success: true, data: { items } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/bookings/:id/messages - send message between booked member & professional
+router.post('/:id/messages', requireAuth, async (req: AuthenticatedRequest, res: Response, next) => {
+  try {
+    const userId = req.user!.id;
+    const { text } = z.object({ text: z.string().trim().min(1).max(1000) }).parse(req.body);
+    const { booking, otherUserId } = await loadAuthorizedBookingForChat(req.params.id, userId);
+
+    if (booking.status !== BookingStatus.CONFIRMED && booking.status !== BookingStatus.COMPLETED) {
+      throw new AppError('Messaging is available once the appointment is confirmed.', 409);
+    }
+
+    const message = await prisma.directMessage.create({
+      data: {
+        bookingId: booking.id,
+        senderId: userId,
+        text,
+      },
+      select: { id: true, bookingId: true, senderId: true, text: true, readAt: true, createdAt: true },
+    });
+
+    emitToUser(otherUserId, 'booking:message', message);
+    res.status(201).json({ success: true, data: { message } });
+  } catch (err) {
+    next(err);
+  }
+});
+
 export default router;

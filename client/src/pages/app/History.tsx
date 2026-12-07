@@ -1,13 +1,22 @@
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { History as HistoryIcon, MessageSquareWarning, Ban, Star } from 'lucide-react';
+import { History as HistoryIcon, MessageSquareWarning, Ban, Star, Smile } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
 import { Avatar, Badge, Button, Card, EmptyState, Field, Modal, PageLoader, Select, Textarea } from '@/components/ui';
 import { formatDuration, timeAgo } from '@/lib/utils';
 import type { CallSession } from '@/types';
+
+interface MoodEntry {
+  id: string;
+  phase: 'BEFORE' | 'AFTER';
+  mood: string;
+  score: number;
+  note?: string | null;
+  createdAt: string;
+}
 
 const statusTone: Record<string, 'teal' | 'amber' | 'red' | 'neutral' | 'green'> = {
   REQUESTED: 'amber', PENDING_ACCEPTANCE: 'amber', ACCEPTED: 'teal', CONNECTING: 'teal', ACTIVE: 'green',
@@ -36,6 +45,20 @@ export default function HistoryPage() {
     queryKey: ['calls', 'history', filter],
     queryFn: () => api<{ items: CallSession[] }>(`/api/v1/calls/user/history${filter ? `?status=${filter}` : ''}`),
   });
+
+  const { data: moodsData } = useQuery({
+    queryKey: ['user', 'moods'],
+    queryFn: () => api<{ items: MoodEntry[] }>('/api/v1/users/moods'),
+  });
+  const moods = moodsData?.items ?? [];
+  const beforeMoods = moods.filter((m) => m.phase === 'BEFORE');
+  const afterMoods = moods.filter((m) => m.phase === 'AFTER');
+  const avgBefore = beforeMoods.length
+    ? (beforeMoods.reduce((s, m) => s + m.score, 0) / beforeMoods.length).toFixed(1)
+    : null;
+  const avgAfter = afterMoods.length
+    ? (afterMoods.reduce((s, m) => s + m.score, 0) / afterMoods.length).toFixed(1)
+    : null;
 
   const submitReport = async () => {
     if (!reportSession) return;
@@ -89,6 +112,43 @@ export default function HistoryPage() {
           <option value="CANCELLED">Cancelled</option>
         </Select>
       </div>
+
+      {moods.length > 0 && (
+        <Card className="space-y-4 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 font-display text-lg text-ink-900">
+              <Smile size={18} className="text-teal-600" /> Mood Check-In Trend
+            </h2>
+            <div className="flex items-center gap-3 text-xs text-ink-600">
+              {avgBefore && <span>Before calls avg: <strong>{avgBefore}/5</strong></span>}
+              {avgAfter && <span>After calls avg: <strong className="text-teal-700">{avgAfter}/5</strong></span>}
+            </div>
+          </div>
+          <div className="flex items-end gap-1.5 overflow-x-auto pb-1">
+            {moods.slice(0, 14).reverse().map((m) => (
+              <div key={m.id} className="flex min-w-[38px] flex-col items-center gap-1" title={`${m.phase}: ${m.mood}${m.note ? ` — ${m.note}` : ''}`}>
+                <div className="flex h-16 w-6 items-end overflow-hidden rounded-md bg-cream-100">
+                  <div
+                    className={`w-full rounded-md ${m.phase === 'AFTER' ? 'bg-teal-600' : 'bg-amber-400'}`}
+                    style={{ height: `${Math.max(20, m.score * 20)}%` }}
+                  />
+                </div>
+                <span className="text-[10px] font-medium text-ink-500">{m.phase === 'BEFORE' ? 'Pre' : 'Post'}</span>
+              </div>
+            ))}
+          </div>
+          {moods.some((m) => m.note) && (
+            <div className="space-y-1.5 border-t border-ink-900/8 pt-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-ink-400">Recent private notes</p>
+              {moods.filter((m) => m.note).slice(0, 3).map((m) => (
+                <p key={m.id} className="text-xs text-ink-600">
+                  <span className="font-medium text-ink-800">{m.mood}:</span> {m.note}
+                </p>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
 
       {(data?.items ?? []).length === 0 && (
         <EmptyState

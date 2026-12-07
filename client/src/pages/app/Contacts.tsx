@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Copy, Check, MessageSquare, Phone, Search, Send, UserPlus, UserCheck, UserX, Users, Trash2, X } from 'lucide-react';
+import { Copy, Check, MessageSquare, Phone, Search, Send, ShieldCheck, UserPlus, UserCheck, UserX, Users, Trash2, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { socket } from '@/lib/socket';
+import { containsCrisisSignal } from '@/lib/crisisSafety';
 import { useAuth } from '@/hooks/useAuth';
 import { useCall } from '@/hooks/useCall';
 import { useToast } from '@/hooks/useToast';
@@ -27,6 +29,7 @@ interface ContactEntry {
   connectionId: string;
   connectedAt?: string;
   createdAt?: string;
+  unreadCount?: number;
   user: PeerUser;
 }
 
@@ -62,8 +65,11 @@ export default function ContactsPage() {
   const [sendingMessage, setSendingMessage] = useState(false);
   const [messageDraft, setMessageDraft] = useState('');
   const [unreadByConn, setUnreadByConn] = useState<Record<string, number>>({});
+  const [peerTyping, setPeerTyping] = useState(false);
   const activeChatRef = useRef<ContactEntry | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const typingTimerRef = useRef<number | null>(null);
+  const peerTypingTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     activeChatRef.current = activeChat;
@@ -92,23 +98,40 @@ export default function ContactsPage() {
       const current = activeChatRef.current;
       if (current && current.connectionId === msg.connectionId) {
         setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+        setPeerTyping(false);
+        void api(`/api/v1/users/connections/${msg.connectionId}/read`, { method: 'POST' }).catch(() => undefined);
       } else {
         setUnreadByConn((prev) => ({
           ...prev,
           [msg.connectionId]: (prev[msg.connectionId] ?? 0) + 1,
         }));
       }
+      void queryClient.invalidateQueries({ queryKey: ['connections'] });
+    };
+    const onTyping = (raw: unknown) => {
+      const evt = raw as { connectionId: string; senderId: string; isTyping: boolean };
+      if (activeChatRef.current?.connectionId !== evt.connectionId) return;
+      setPeerTyping(evt.isTyping);
+      if (peerTypingTimerRef.current !== null) window.clearTimeout(peerTypingTimerRef.current);
+      if (evt.isTyping) {
+        peerTypingTimerRef.current = window.setTimeout(() => setPeerTyping(false), 3000);
+      }
     };
     socket.on('connection:updated', onUpdate);
     socket.on('chat:message', onMessage);
+    socket.on('chat:typing', onTyping);
     return () => {
       socket.off('connection:updated', onUpdate);
       socket.off('chat:message', onMessage);
+      socket.off('chat:typing', onTyping);
+      if (typingTimerRef.current !== null) window.clearTimeout(typingTimerRef.current);
+      if (peerTypingTimerRef.current !== null) window.clearTimeout(peerTypingTimerRef.current);
     };
   }, [queryClient]);
 
   const openChat = async (contact: ContactEntry) => {
     setActiveChat(contact);
+    setPeerTyping(false);
     setUnreadByConn((prev) => ({ ...prev, [contact.connectionId]: 0 }));
     setLoadingMessages(true);
     try {
@@ -116,6 +139,7 @@ export default function ContactsPage() {
         `/api/v1/users/connections/${contact.connectionId}/messages`,
       );
       setMessages(res.items);
+      void queryClient.invalidateQueries({ queryKey: ['connections'] });
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not load chat history.', 'error');
     } finally {
@@ -123,10 +147,25 @@ export default function ContactsPage() {
     }
   };
 
+  const emitTyping = (connectionId: string, isTyping: boolean) => {
+    socket.emit('chat:typing', { connectionId, isTyping });
+  };
+
+  const handleDraftChange = (val: string) => {
+    setMessageDraft(val);
+    if (!activeChat) return;
+    emitTyping(activeChat.connectionId, val.trim().length > 0);
+    if (typingTimerRef.current !== null) window.clearTimeout(typingTimerRef.current);
+    typingTimerRef.current = window.setTimeout(() => {
+      if (activeChatRef.current) emitTyping(activeChatRef.current.connectionId, false);
+    }, 1800);
+  };
+
   const sendDirectMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeChat || !messageDraft.trim()) return;
     setSendingMessage(true);
+    emitTyping(activeChat.connectionId, false);
     try {
       const res = await api<{ message: DirectMessage }>(
         `/api/v1/users/connections/${activeChat.connectionId}/messages`,
@@ -410,9 +449,9 @@ export default function ContactsPage() {
                     onClick={() => void openChat(c)}
                   >
                     Chat
-                    {(unreadByConn[c.connectionId] ?? 0) > 0 && (
+                    {((c.unreadCount ?? 0) + (unreadByConn[c.connectionId] ?? 0)) > 0 && (
                       <span className="ml-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-teal-600 px-1 text-[10px] font-semibold text-white">
-                        {unreadByConn[c.connectionId]}
+                        {(c.unreadCount ?? 0) + (unreadByConn[c.connectionId] ?? 0)}
                       </span>
                     )}
                   </Button>
@@ -484,6 +523,7 @@ export default function ContactsPage() {
             ) : (
               messages.map((m) => {
                 const mine = m.senderId === user?.id;
+                const time = new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
                 return (
                   <div key={m.id} className={mine ? 'text-right' : 'text-left'}>
                     <div
@@ -493,18 +533,32 @@ export default function ContactsPage() {
                     >
                       {m.text}
                     </div>
+                    <p className="mt-0.5 text-[10px] text-ink-400">{time}</p>
                   </div>
                 );
               })
             )}
+            {peerTyping && (
+              <p className="text-xs italic text-ink-400">{activeChat.user.displayName} is typing…</p>
+            )}
             <div ref={chatEndRef} />
           </div>
+
+          {(containsCrisisSignal(messageDraft) || messages.slice(-5).some((m) => containsCrisisSignal(m.text))) && (
+            <div className="flex items-center justify-between gap-2 border-t border-amber-500/25 bg-amber-50 px-5 py-2 text-xs text-amber-900">
+              <span className="flex items-center gap-1.5">
+                <ShieldCheck size={14} className="text-amber-700" />
+                Need urgent support? Free 24/7 confidential helplines are always available.
+              </span>
+              <Link to="/crisis-support" className="font-semibold underline">Open helplines</Link>
+            </div>
+          )}
 
           <form onSubmit={(e) => void sendDirectMessage(e)} className="flex gap-2 border-t border-ink-900/10 bg-cream-50 px-5 py-3">
             <Input
               placeholder={`Message ${activeChat.user.displayName}…`}
               value={messageDraft}
-              onChange={(e) => setMessageDraft(e.target.value)}
+              onChange={(e) => handleDraftChange(e.target.value)}
               maxLength={1000}
             />
             <Button
