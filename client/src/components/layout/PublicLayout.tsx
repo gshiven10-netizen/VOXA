@@ -1,7 +1,9 @@
 import { Link, NavLink, Outlet } from 'react-router-dom';
 import { useState } from 'react';
-import { AudioWaveform, Menu, X, Phone } from 'lucide-react';
+import { AudioWaveform, Download, Menu, X, Phone } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
+import { usePwaInstall } from '@/hooks/usePwaInstall';
+import { InstallAppModal } from '@/components/ui/InstallAppModal';
 import { cn } from '@/lib/utils';
 
 const navLinks = [
@@ -26,7 +28,9 @@ export function Logo({ dark }: { dark?: boolean }) {
 
 export function PublicLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [installOpen, setInstallOpen] = useState(false);
   const { user } = useAuth();
+  const { isInstalled } = usePwaInstall();
   const appDest = user?.role === 'ADMIN' ? '/admin' : '/dashboard';
 
   return (
@@ -51,6 +55,15 @@ export function PublicLayout() {
             ))}
           </nav>
           <div className="hidden items-center gap-2 md:flex">
+            {!isInstalled && (
+              <button
+                type="button"
+                onClick={() => setInstallOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-ink-900/12 px-3 py-2 text-xs font-medium text-ink-700 hover:border-teal-600/40 hover:text-teal-700"
+              >
+                <Download size={14} /> Get App
+              </button>
+            )}
             {user ? (
               <Link
                 to={appDest}
@@ -122,6 +135,7 @@ export function PublicLayout() {
                 <li><Link to="/how-it-works" className="hover:text-teal-700">How It Works</Link></li>
                 <li><Link to="/explore" className="hover:text-teal-700">Explore Support</Link></li>
                 <li><Link to="/professionals" className="hover:text-teal-700">Professional Services</Link></li>
+                <li><Link to="/install" className="hover:text-teal-700">Install Mobile &amp; Desktop App</Link></li>
                 <li><Link to="/faq" className="hover:text-teal-700">FAQ</Link></li>
               </ul>
             </nav>
@@ -151,6 +165,7 @@ export function PublicLayout() {
           </div>
         </div>
       </footer>
+      <InstallAppModal open={installOpen} onClose={() => setInstallOpen(false)} />
     </div>
   );
 }

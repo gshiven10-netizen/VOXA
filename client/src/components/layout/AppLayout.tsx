@@ -9,6 +9,7 @@ import {
   Bell,
   BellRing,
   CreditCard,
+  Download,
   Settings,
   LifeBuoy,
   Headphones,
@@ -33,6 +34,8 @@ import { useNotifications } from '@/hooks/useNotifications';
 import { useToast } from '@/hooks/useToast';
 import { api } from '@/lib/api';
 import { showDesktopPopup, subscribeToWebPush } from '@/lib/pushNotifications';
+import { usePwaInstall } from '@/hooks/usePwaInstall';
+import { InstallAppModal } from '@/components/ui/InstallAppModal';
 import { playCallCue } from '@/lib/soundCues';
 import { socket } from '@/lib/socket';
 import { cn } from '@/lib/utils';
@@ -100,7 +103,9 @@ export function AppLayout() {
   const location = useLocation();
   const { toast } = useToast();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [installOpen, setInstallOpen] = useState(false);
   const { unreadCount } = useNotifications(!!user);
+  const { isInstalled } = usePwaInstall();
   const queryClient = useQueryClient();
   const [showPushPrompt, setShowPushPrompt] = useState<boolean>(() => {
     if (typeof window === 'undefined' || !('Notification' in window)) return false;
@@ -228,6 +233,15 @@ export function AppLayout() {
             ))}
           </nav>
           <div className="border-t border-ink-900/8 p-4">
+            {!isInstalled && (
+              <button
+                type="button"
+                onClick={() => setInstallOpen(true)}
+                className="mb-3 flex w-full items-center justify-center gap-2 rounded-xl border border-teal-600/25 bg-teal-50/70 px-3 py-2 text-xs font-semibold text-teal-700 hover:bg-teal-100"
+              >
+                <Download size={14} /> Install VOXA App
+              </button>
+            )}
             <div className="flex items-center gap-3">
               <Avatar name={user?.profile?.displayName} size="sm" />
               <div className="min-w-0 flex-1">
@@ -309,6 +323,7 @@ export function AppLayout() {
         {/* Call system overlays */}
         <IncomingCallListener />
         <ActiveCallOverlay />
+        <InstallAppModal open={installOpen} onClose={() => setInstallOpen(false)} />
       </div>
     </CallProvider>
   );

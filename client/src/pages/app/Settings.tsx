@@ -1,11 +1,13 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { User, Bell, Ban, Trash2, Download, ShieldAlert, Mic, Shield, Moon, BellRing } from 'lucide-react';
+import { User, Bell, Ban, Trash2, Download, ShieldAlert, Mic, Shield, Moon, BellRing, Smartphone } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
 import { useCall } from '@/hooks/useCall';
 import { useToast } from '@/hooks/useToast';
 import { MicTestWidget } from '@/components/call/MicTestWidget';
+import { InstallAppModal } from '@/components/ui/InstallAppModal';
+import { usePwaInstall } from '@/hooks/usePwaInstall';
 import { getPushSubscriptionState, subscribeToWebPush, unsubscribeFromWebPush } from '@/lib/pushNotifications';
 import { applyTheme, getSavedTheme, type VoxaTheme } from '@/lib/theme';
 import { Avatar, Badge, Button, Card, Field, Input, PageLoader, Select, Modal } from '@/components/ui';
@@ -35,6 +37,8 @@ export default function SettingsPage() {
   const [pushBusy, setPushBusy] = useState(false);
   const [pushEnabled, setPushEnabled] = useState(false);
   const [testingPush, setTestingPush] = useState(false);
+  const [installOpen, setInstallOpen] = useState(false);
+  const { isInstalled } = usePwaInstall();
 
   const { data: pushStatus, refetch: refetchPushStatus } = useQuery({
     queryKey: ['push', 'status'],
@@ -260,7 +264,23 @@ export default function SettingsPage() {
             className="h-5 w-5 rounded border-ink-300 text-teal-600 focus:ring-teal-500"
           />
         </label>
+        {!isInstalled && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-teal-50/60 px-4 py-3">
+            <div>
+              <span className="flex items-center gap-1.5 text-sm font-medium text-ink-900">
+                <Smartphone size={14} className="text-teal-600" /> Install VOXA App
+              </span>
+              <span className="block text-xs text-ink-500">
+                Run VOXA in its own app window on iPhone, Android, Mac, or Windows.
+              </span>
+            </div>
+            <Button size="sm" variant="outline" icon={<Download size={14} />} onClick={() => setInstallOpen(true)}>
+              Install app
+            </Button>
+          </div>
+        )}
       </Card>
+      <InstallAppModal open={installOpen} onClose={() => setInstallOpen(false)} />
 
       {/* Notifications */}
       <Card className="p-6">

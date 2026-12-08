@@ -34,6 +34,10 @@ const CLIENT_URLS = Array.from(
   new Set([
     ...(process.env.CLIENT_URL?.split(',').map((s) => s.trim()).filter(Boolean) ?? ['http://localhost:5173']),
     ...(process.env.RENDER_EXTERNAL_URL ? [process.env.RENDER_EXTERNAL_URL] : []),
+    'capacitor://localhost',
+    'ionic://localhost',
+    'http://localhost',
+    'https://localhost',
   ])
 );
 
