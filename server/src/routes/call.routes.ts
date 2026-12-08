@@ -92,17 +92,31 @@ router.post('/initiate', requireAuth, async (req: AuthenticatedRequest, res: Res
       data: { status: SessionStatus.CANCELLED, endedAt: new Date() },
     });
 
-    // Duplicate-request prevention: no repeated ring while one is open.
+    // Duplicate-request prevention: no repeated ring while one is open (exclude scheduled booking placeholders).
     const openDuplicate = await prisma.callSession.findFirst({
       where: {
         memberId,
         hostId: data.hostId,
+        ...(data.bookingId ? { id: '__never__' } : { bookingId: null }),
         status: { in: [SessionStatus.REQUESTED, SessionStatus.PENDING_ACCEPTANCE, SessionStatus.ACCEPTED, SessionStatus.CONNECTING, SessionStatus.ACTIVE] },
       },
       select: { id: true },
     });
     if (openDuplicate) {
       throw new AppError('You already have an open call request with this person.', 409);
+    }
+
+    // Simultaneous call glare check: if the recipient is already ringing us, prompt caller to accept instead.
+    const reverseOpen = await prisma.callSession.findFirst({
+      where: {
+        memberId: data.hostId,
+        hostId: memberId,
+        status: { in: [SessionStatus.REQUESTED, SessionStatus.PENDING_ACCEPTANCE] },
+      },
+      select: { id: true },
+    });
+    if (reverseOpen) {
+      throw new AppError('This user is already calling you — accept their incoming call.', 409);
     }
 
     // Busy check: avoid ringing someone who is already in an active conversation.
@@ -117,31 +131,55 @@ router.post('/initiate', requireAuth, async (req: AuthenticatedRequest, res: Res
       throw new AppError('This person is currently on another call.', 409);
     }
 
-    const sessionNumber = `SES-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
-    const roomToken = `room_${sessionNumber}_${Date.now()}`;
+    let callSession = data.bookingId
+      ? await prisma.callSession.findUnique({
+          where: { bookingId: data.bookingId },
+          include: {
+            member: { select: { id: true, profile: true } },
+            host: { select: { id: true, profile: true } },
+          },
+        })
+      : null;
 
-    const callSession = await prisma.callSession.create({
-      data: {
-        sessionNumber,
-        sessionType: data.sessionType,
-        status: SessionStatus.REQUESTED,
-        memberId,
-        hostId: data.hostId,
-        categoryId: data.categoryId,
-        bookingId: data.bookingId,
-        callRoomToken: roomToken,
-        participants: {
-          create: [
-            { userId: memberId, role: req.user!.role },
-            { userId: data.hostId, role: host.role },
-          ],
+    if (callSession) {
+      if (callSession.memberId !== memberId && callSession.hostId !== memberId) {
+        throw new AppError('Unauthorized access to this consultation session.', 403);
+      }
+      callSession = await prisma.callSession.update({
+        where: { id: callSession.id },
+        data: { status: SessionStatus.REQUESTED },
+        include: {
+          member: { select: { id: true, profile: true } },
+          host: { select: { id: true, profile: true } },
         },
-      },
-      include: {
-        member: { select: { id: true, profile: true } },
-        host: { select: { id: true, profile: true } },
-      },
-    });
+      });
+    } else {
+      const sessionNumber = `SES-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
+      const roomToken = `room_${sessionNumber}_${Date.now()}`;
+
+      callSession = await prisma.callSession.create({
+        data: {
+          sessionNumber,
+          sessionType: data.sessionType,
+          status: SessionStatus.REQUESTED,
+          memberId,
+          hostId: data.hostId,
+          categoryId: data.categoryId,
+          bookingId: data.bookingId,
+          callRoomToken: roomToken,
+          participants: {
+            create: [
+              { userId: memberId, role: req.user!.role },
+              { userId: data.hostId, role: host.role },
+            ],
+          },
+        },
+        include: {
+          member: { select: { id: true, profile: true } },
+          host: { select: { id: true, profile: true } },
+        },
+      });
+    }
 
     // Notify host of incoming call
     await prisma.notification.create({
@@ -150,7 +188,7 @@ router.post('/initiate', requireAuth, async (req: AuthenticatedRequest, res: Res
         title: 'Incoming Voice Call',
         message: `${callSession.member.profile?.anonymousName || 'A member'} is calling you.`,
         type: 'CALL_INCOMING',
-        data: JSON.stringify({ callSessionId: callSession.id, sessionNumber }),
+        data: JSON.stringify({ callSessionId: callSession.id, sessionNumber: callSession.sessionNumber }),
       },
     });
 
@@ -399,14 +437,29 @@ router.post('/:id/end', requireAuth, async (req: AuthenticatedRequest, res: Resp
     if (!session) {
       throw new AppError('Call session not found.', 404);
     }
+    const isParticipant = session.memberId === req.user!.id || session.hostId === req.user!.id || req.user!.role === Role.ADMIN;
+    if (!isParticipant) {
+      throw new AppError('Unauthorized access to this call session.', 403);
+    }
 
     const now = new Date();
     const started = session.startedAt || session.createdAt;
     const durationSeconds = Math.max(1, Math.round((now.getTime() - started.getTime()) / 1000));
 
-    const updated = await prisma.$transaction(async (tx) => {
-      const endedSession = await tx.callSession.update({
-        where: { id },
+    const { updated, didTransition } = await prisma.$transaction(async (tx) => {
+      const lock = await tx.callSession.updateMany({
+        where: {
+          id,
+          status: {
+            notIn: [
+              SessionStatus.COMPLETED,
+              SessionStatus.DECLINED,
+              SessionStatus.CANCELLED,
+              SessionStatus.FAILED,
+              SessionStatus.NO_SHOW,
+            ],
+          },
+        },
         data: {
           status: SessionStatus.COMPLETED,
           endedAt: now,
@@ -415,27 +468,37 @@ router.post('/:id/end', requireAuth, async (req: AuthenticatedRequest, res: Resp
         },
       });
 
+      const endedSession = await tx.callSession.findUniqueOrThrow({ where: { id } });
+      if (lock.count === 0) {
+        return { updated: endedSession, didTransition: false };
+      }
+
       // Update participant records
       await tx.sessionParticipant.updateMany({
         where: { callSessionId: id, leftAt: null },
         data: { leftAt: now },
       });
 
-      // Increment total sessions for listener or therapist
+      // Increment total sessions for listener or therapist once per completed call
       if (session.sessionType === SessionType.PEER_SUPPORT) {
         await tx.listenerProfile.updateMany({
           where: { userId: session.hostId },
           data: { totalSessions: { increment: 1 } },
         });
-      } else {
+      } else if (session.sessionType === SessionType.PROFESSIONAL_CONSULTATION) {
         await tx.professionalProfile.updateMany({
           where: { userId: session.hostId },
           data: { totalConsultations: { increment: 1 } },
         });
       }
 
-      return endedSession;
+      return { updated: endedSession, didTransition: true };
     });
+
+    if (didTransition) {
+      const otherId = session.memberId === req.user!.id ? session.hostId : session.memberId;
+      emitToUser(otherId, 'call:ended', { callSessionId: session.id });
+    }
 
     res.json({
       success: true,

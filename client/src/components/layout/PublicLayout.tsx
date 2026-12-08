@@ -142,7 +142,7 @@ export function PublicLayout() {
             <nav aria-label="Trust and safety">
               <h4 className="text-sm font-semibold text-ink-900">Trust & Safety</h4>
               <ul className="mt-3 space-y-2 text-sm text-ink-500">
-                <li><Link to="/safety" className="hover:text-teal-700">Safety & Privacy</Link></li>
+                <li><Link to="/safety" className="hovwhaer:text-teal-700">Safety & Privacy</Link></li>
                 <li><Link to="/crisis-support" className="hover:text-teal-700">Crisis Support</Link></li>
                 <li><Link to="/community-guidelines" className="hover:text-teal-700">Community Guidelines</Link></li>
                 <li><Link to="/contact" className="hover:text-teal-700">Contact / Help</Link></li>

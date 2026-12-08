@@ -14,7 +14,6 @@ const router = Router();
 const OPEN_CALL_STATUSES = [
   SessionStatus.REQUESTED,
   SessionStatus.PENDING_ACCEPTANCE,
-  SessionStatus.ACCEPTED,
   SessionStatus.CONNECTING,
   SessionStatus.ACTIVE,
 ];

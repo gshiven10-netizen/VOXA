@@ -195,6 +195,11 @@ describe('Matching and sessions', () => {
     expect(res.status).toBeLessThan(300);
     // Either queued (WAITING) or matched with an available listener
     expect(['MATCHED', 'WAITING']).toContain(res.body.data.status);
+    if (res.body.data.status === 'WAITING' && res.body.data.matchRequest?.id) {
+      await request(app)
+        .post(`/api/v1/matching/cancel/${res.body.data.matchRequest.id}`)
+        .set('Authorization', `Bearer ${memberToken}`);
+    }
   });
 });
 
@@ -896,5 +901,61 @@ describe('ICE servers, Audio Circles, Contact Chat, Moods & WebRTC Analytics', (
       .send({ hostId: host.body.data.user.id, sessionType: 'COMMUNITY_VOICE' });
     expect(busyAttempt.status).toBe(409);
     expect(String(busyAttempt.body.error).toLowerCase()).toContain('another call');
+
+    // Outsider cannot end someone else's call (403), and ending twice does not fail
+    const outsiderEnd = await request(app)
+      .post(`/api/v1/calls/${call1.body.data.id}/end`)
+      .set('Authorization', `Bearer ${u2.body.data.token}`)
+      .send();
+    expect(outsiderEnd.status).toBe(403);
+
+    const end1 = await request(app)
+      .post(`/api/v1/calls/${call1.body.data.id}/end`)
+      .set('Authorization', `Bearer ${u1.body.data.token}`)
+      .send();
+    expect(end1.status).toBe(200);
+    const end2 = await request(app)
+      .post(`/api/v1/calls/${call1.body.data.id}/end`)
+      .set('Authorization', `Bearer ${host.body.data.token}`)
+      .send();
+    expect(end2.status).toBe(200);
+
+    // Simultaneous call glare check (u2 rings u1, u1 tries to ring u2)
+    const reqGlare = await request(app).post('/api/v1/users/connections').set('Authorization', `Bearer ${u1.body.data.token}`).send({ voxaId: u2.body.data.user.voxaId });
+    const connGlareId = reqGlare.body.data.connection.id as string;
+    await request(app).put(`/api/v1/users/connections/${connGlareId}`).set('Authorization', `Bearer ${u2.body.data.token}`).send({ action: 'ACCEPT' });
+
+    const ringA = await request(app)
+      .post('/api/v1/calls/initiate')
+      .set('Authorization', `Bearer ${u1.body.data.token}`)
+      .send({ hostId: u2.body.data.user.id, sessionType: 'COMMUNITY_VOICE' });
+    expect(ringA.status).toBe(201);
+
+    const ringReverse = await request(app)
+      .post('/api/v1/calls/initiate')
+      .set('Authorization', `Bearer ${u2.body.data.token}`)
+      .send({ hostId: u1.body.data.user.id, sessionType: 'COMMUNITY_VOICE' });
+    expect(ringReverse.status).toBe(409);
+    expect(String(ringReverse.body.error).toLowerCase()).toContain('calling you');
+
+    // Blocking a mutual contact removes connection and prevents direct messaging
+    const blockRes = await request(app)
+      .post('/api/v1/reports/blocks')
+      .set('Authorization', `Bearer ${u1.body.data.token}`)
+      .send({ userId: u2.body.data.user.id });
+    expect(blockRes.status).toBe(201);
+
+    const connsAfterBlock = await request(app)
+      .get('/api/v1/users/connections')
+      .set('Authorization', `Bearer ${u1.body.data.token}`);
+    expect(
+      connsAfterBlock.body.data.contacts.some((c: { user: { id: string } }) => c.user.id === u2.body.data.user.id)
+    ).toBe(false);
+
+    const msgAfterBlock = await request(app)
+      .post(`/api/v1/users/connections/${connGlareId}/messages`)
+      .set('Authorization', `Bearer ${u2.body.data.token}`)
+      .send({ text: 'Hello after block' });
+    expect([403, 404]).toContain(msgAfterBlock.status);
   });
 });

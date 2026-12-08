@@ -95,6 +95,7 @@ interface CallContextValue {
   sendReaction: (emoji: string) => void;
   voiceMaskEnabled: boolean;
   setVoiceMaskEnabled: (enabled: boolean) => void;
+  switchMicrophone: (deviceId?: string) => Promise<void>;
 }
 
 const CallContext = createContext<CallContextValue | null>(null);
@@ -283,6 +284,52 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setCallQuality(null);
   }, []);
 
+  const replaceAudioStream = useCallback(async (deviceId?: string) => {
+    const pc = pcRef.current;
+    const current = phaseRef.current;
+    if (!current || current.phase === 'ended' || current.isDemo || !navigator.mediaDevices?.getUserMedia) return;
+
+    let replacementRaw: MediaStream | null = null;
+    try {
+      replacementRaw = await navigator.mediaDevices.getUserMedia({
+        audio: deviceId ? { ...AUDIO_CONSTRAINTS, deviceId: { exact: deviceId } } : AUDIO_CONSTRAINTS,
+        video: false,
+      });
+    } catch {
+      replacementRaw = await acquireMicrophone();
+    }
+    if (!replacementRaw) return;
+
+    const maskedNext = voiceMaskRef.current ? createMaskedVoiceStream(replacementRaw) : null;
+    const nextOutbound = maskedNext ? maskedNext.stream : replacementRaw;
+    const nextTrack = nextOutbound.getAudioTracks()[0];
+    if (!nextTrack) {
+      replacementRaw.getTracks().forEach((t) => t.stop());
+      return;
+    }
+
+    nextOutbound.getAudioTracks().forEach((t) => (t.enabled = !isMutedRef.current));
+    replacementRaw.getAudioTracks().forEach((t) => (t.enabled = !isMutedRef.current));
+
+    if (pc && pc.connectionState !== 'closed') {
+      const sender = pc.getSenders().find((s) => s.track?.kind === 'audio' || !s.track);
+      if (sender) {
+        await sender.replaceTrack(nextTrack).catch(() => undefined);
+      }
+    }
+
+    localMonitorRef.current?.stop();
+    maskCleanupRef.current?.();
+    maskCleanupRef.current = maskedNext ? maskedNext.stop : null;
+    rawStreamRef.current?.getTracks().forEach((t) => t.stop());
+    rawStreamRef.current = replacementRaw;
+    localStreamRef.current = nextOutbound;
+    localMonitorRef.current = createStreamLevelMonitor(replacementRaw);
+    replacementRaw.getAudioTracks().forEach((t) => {
+      t.onended = () => void replaceAudioStream();
+    });
+  }, []);
+
   const persistTelemetry = useCallback((sessionId: string, metrics: CallQualityMetrics | null) => {
     if (!metrics) return;
     void api(`/api/v1/calls/${sessionId}/telemetry`, { method: 'POST', body: metrics }).catch(() => undefined);
@@ -399,6 +446,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
         });
         localStreamRef.current = outboundStream;
         localMonitorRef.current = createStreamLevelMonitor(rawStream);
+
+        const handleEnded = () => {
+          void replaceAudioStream();
+        };
+        rawStream.getAudioTracks().forEach((t) => {
+          t.onended = handleEnded;
+        });
 
         const iceServers = await getIceServers();
         const latestAfterIce = phaseRef.current;
@@ -706,6 +760,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setIsMuted(nextMuted);
     socket.emit('call:mute-state', { callSessionId: phaseRef.current?.session.id, isMuted: nextMuted });
   }, []);
+
+  const switchMicrophone = useCallback(
+    async (deviceId?: string) => {
+      await replaceAudioStream(deviceId);
+    },
+    [replaceAudioStream]
+  );
 
   const sendChatMessage = useCallback((rawText: string) => {
     const current = phaseRef.current;
@@ -1228,6 +1289,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     sendReaction,
     voiceMaskEnabled,
     setVoiceMaskEnabled,
+    switchMicrophone,
   };
 
   return <CallContext.Provider value={value}>{children}</CallContext.Provider>;

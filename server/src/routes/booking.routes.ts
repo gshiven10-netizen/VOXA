@@ -186,12 +186,15 @@ router.post('/', requireAuth, async (req: AuthenticatedRequest, res: Response, n
         },
       });
 
-      // Reserve the slot if one was used.
+      // Atomically claim the slot if one was used (prevents concurrent double-booking).
       if (data.slotId) {
-        await tx.availabilitySlot.update({
-          where: { id: data.slotId },
+        const claimed = await tx.availabilitySlot.updateMany({
+          where: { id: data.slotId, isBooked: false },
           data: { isBooked: true },
         });
+        if (claimed.count === 0) {
+          throw new AppError('This slot has already been booked.', 409);
+        }
       }
 
       // Pre-create the linked call session; it activates at consultation time.
@@ -318,6 +321,10 @@ router.put('/:id/status', requireAuth, async (req: AuthenticatedRequest, res: Re
         booking.slotId
           ? prisma.availabilitySlot.updateMany({ where: { id: booking.slotId }, data: { isBooked: false } })
           : prisma.booking.updateMany({ where: { id }, data: {} }),
+        prisma.callSession.updateMany({
+          where: { bookingId: id, status: { not: SessionStatus.COMPLETED } },
+          data: { status: SessionStatus.CANCELLED, endedAt: new Date() },
+        }),
       ]);
       res.json({ success: true, message: 'Booking cancelled.', data: updated });
       return;

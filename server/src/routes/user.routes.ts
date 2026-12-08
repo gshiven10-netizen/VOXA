@@ -644,6 +644,19 @@ router.post('/connections/:id/messages', requireAuth, async (req: AuthenticatedR
       throw new AppError('Unauthorized.', 403);
     }
 
+    const otherId = connection.requesterId === userId ? connection.recipientId : connection.requesterId;
+    const blockCount = await prisma.blockedUser.count({
+      where: {
+        OR: [
+          { blockerId: userId, blockedId: otherId },
+          { blockerId: otherId, blockedId: userId },
+        ],
+      },
+    });
+    if (blockCount > 0) {
+      throw new AppError('Messages cannot be sent between blocked users.', 403);
+    }
+
     const [message, senderProfile] = await Promise.all([
       prisma.directMessage.create({
         data: {
@@ -657,7 +670,6 @@ router.post('/connections/:id/messages', requireAuth, async (req: AuthenticatedR
     ]);
 
     const senderName = senderProfile?.displayName ?? 'Your VOXA contact';
-    const otherId = connection.requesterId === userId ? connection.recipientId : connection.requesterId;
     emitToUser(otherId, 'chat:message', { ...message, senderName });
     void sendPushToUser(otherId, {
       title: senderName,

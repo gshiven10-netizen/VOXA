@@ -134,11 +134,24 @@ router.post('/blocks', requireAuth, async (req: AuthenticatedRequest, res: Respo
     const target = await prisma.user.findUnique({ where: { id: userId }, select: { id: true } });
     if (!target) throw new AppError('User not found.', 404);
 
-    await prisma.blockedUser.upsert({
-      where: { blockerId_blockedId: { blockerId, blockedId: userId } },
-      update: {},
-      create: { blockerId, blockedId: userId },
-    });
+    await prisma.$transaction([
+      prisma.blockedUser.upsert({
+        where: { blockerId_blockedId: { blockerId, blockedId: userId } },
+        update: {},
+        create: { blockerId, blockedId: userId },
+      }),
+      prisma.userConnection.deleteMany({
+        where: {
+          OR: [
+            { requesterId: blockerId, recipientId: userId },
+            { requesterId: userId, recipientId: blockerId },
+          ],
+        },
+      }),
+    ]);
+
+    emitToUser(blockerId, 'connection:updated', {});
+    emitToUser(userId, 'connection:updated', {});
 
     res.status(201).json({ success: true, message: 'User blocked.' });
   } catch (err) {

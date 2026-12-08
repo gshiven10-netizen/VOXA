@@ -259,6 +259,7 @@ export default function BookingsPage() {
                                 hostId: b.professionalProfile!.user.id,
                                 hostName: b.professionalProfile?.user.profile?.displayName ?? 'Professional',
                                 sessionType: 'PROFESSIONAL_CONSULTATION',
+                                bookingId: b.id,
                               });
                             } catch (err) {
                               toast(err instanceof Error ? err.message : 'Could not start the session.', 'error');

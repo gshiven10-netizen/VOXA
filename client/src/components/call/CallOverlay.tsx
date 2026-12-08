@@ -21,6 +21,7 @@ import {
   Wifi,
   Send,
   Shield,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { useCall } from '@/hooks/useCall';
@@ -239,12 +240,15 @@ export function ActiveCallOverlay() {
     reactions,
     sendReaction,
     voiceMaskEnabled,
+    switchMicrophone,
   } = useCall();
   const isActive = call && ['ringing-outgoing', 'connecting', 'active', 'ended'].includes(call.phase);
   const [startAt, setStartAt] = useState<number | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [chatInput, setChatInput] = useState('');
   const [seenCount, setSeenCount] = useState(0);
+  const [micDevices, setMicDevices] = useState<MediaDeviceInfo[]>([]);
+  const [micMenuOpen, setMicMenuOpen] = useState(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const seconds = useCallTimer(startAt);
 
@@ -550,19 +554,65 @@ export function ActiveCallOverlay() {
               <PhoneOff size={26} />
             </button>
             {call.phase === 'active' && (
-              <button
-                onClick={() => setChatOpen((o) => !o)}
-                aria-label="Toggle in-call chat"
-                className={cn(
-                  'relative flex h-14 w-14 items-center justify-center rounded-full transition-colors',
-                  chatOpen ? 'bg-teal-600 text-white' : 'bg-white/10 text-white hover:bg-white/20'
+              <>
+                <button
+                  onClick={() => setChatOpen((o) => !o)}
+                  aria-label="Toggle in-call chat"
+                  className={cn(
+                    'relative flex h-14 w-14 items-center justify-center rounded-full transition-colors',
+                    chatOpen ? 'bg-teal-600 text-white' : 'bg-white/10 text-white hover:bg-white/20'
+                  )}
+                >
+                  <MessageSquare size={20} />
+                  {unreadChat > 0 && !chatOpen && (
+                    <span className="absolute right-2 top-2 h-2.5 w-2.5 rounded-full bg-amber-400" />
+                  )}
+                </button>
+                {!call.isDemo && (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!micMenuOpen && navigator.mediaDevices?.enumerateDevices) {
+                          const all = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+                          const inputs = all.filter((d) => d.kind === 'audioinput');
+                          setMicDevices(inputs);
+                          if (inputs.length <= 1) {
+                            await switchMicrophone();
+                            return;
+                          }
+                        }
+                        setMicMenuOpen((v) => !v);
+                      }}
+                      aria-label="Switch microphone or retry audio"
+                      title="Switch mic / reconnect audio"
+                      className="flex h-14 w-14 items-center justify-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20"
+                    >
+                      <SlidersHorizontal size={19} />
+                    </button>
+                    {micMenuOpen && micDevices.length > 0 && (
+                      <div className="absolute bottom-16 right-0 z-50 w-56 rounded-2xl border border-white/15 bg-ink-900 p-2 text-left shadow-lift">
+                        <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/50">
+                          Microphone Input
+                        </p>
+                        {micDevices.map((d, idx) => (
+                          <button
+                            key={d.deviceId || idx}
+                            type="button"
+                            onClick={() => {
+                              setMicMenuOpen(false);
+                              void switchMicrophone(d.deviceId || undefined);
+                            }}
+                            className="block w-full truncate rounded-xl px-2.5 py-2 text-xs text-white/90 hover:bg-white/10"
+                          >
+                            {d.label || `Microphone ${idx + 1}`}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
-              >
-                <MessageSquare size={20} />
-                {unreadChat > 0 && !chatOpen && (
-                  <span className="absolute right-2 top-2 h-2.5 w-2.5 rounded-full bg-amber-400" />
-                )}
-              </button>
+              </>
             )}
             {call.isRandomMatch && call.phase === 'ringing-outgoing' && (
               <button

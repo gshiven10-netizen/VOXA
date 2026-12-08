@@ -1,3 +1,4 @@
+
 import { PrismaClient, Role, ApprovalStatus, VerificationStatus, CategoryType, SessionStatus, SessionType, BookingStatus, PaymentStatus, PaymentProvider, ReportCategory, ReportStatus, Severity, CaseStatus } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 
@@ -6,20 +7,8 @@ const prisma = new PrismaClient();
 async function main() {
   console.log('🌱 Starting VOXA database seed...');
 
-  // Idempotency: clear everything first in one FK-safe TRUNCATE. Seed data is
-  // fictional demo data only, so wiping prior seed rows is always safe.
-  await prisma.$executeRawUnsafe(`
-    TRUNCATE TABLE
-      "AuditLog", "ConsentRecord", "PayoutRecord", "Refund", "Payment",
-      "SafetyCase", "UserReport", "SessionFeedback", "SessionParticipant",
-      "CallSession", "Booking", "MatchRequest", "Notification", "BlockedUser",
-      "ProfessionalCredential", "AvailabilitySlot", "ListenerProfile",
-      "ProfessionalProfile", "UserProfile", "SupportCategory", "SupportResource",
-      "PlatformSetting", "User"
-    RESTART IDENTITY CASCADE
-  `);
-
   // 1. Platform Settings
+  await prisma.platformSetting.deleteMany();
   await prisma.platformSetting.createMany({
     data: [
       { key: 'PLATFORM_NAME', value: 'VOXA', description: 'Platform display name' },
@@ -30,6 +19,7 @@ async function main() {
   });
 
   // 2. Verified Indian Crisis & Wellbeing Resources
+  await prisma.supportResource.deleteMany();
   await prisma.supportResource.createMany({
     data: [
       {
@@ -90,7 +80,24 @@ async function main() {
     ],
   });
 
-  // 3. Support Categories
+  // 3. Clear dependent records & re-seed Support Categories idempotently
+  await prisma.directMessage.deleteMany();
+  await prisma.userConnection.deleteMany();
+  await prisma.blockedUser.deleteMany();
+  await prisma.moodCheckIn.deleteMany();
+  await prisma.notification.deleteMany();
+  await prisma.passwordResetToken.deleteMany();
+  await prisma.pushSubscription.deleteMany();
+  await prisma.refund.deleteMany();
+  await prisma.payment.deleteMany();
+  await prisma.safetyCase.deleteMany();
+  await prisma.userReport.deleteMany();
+  await prisma.sessionFeedback.deleteMany();
+  await prisma.sessionParticipant.deleteMany();
+  await prisma.matchRequest.deleteMany();
+  await prisma.callSession.deleteMany();
+  await prisma.booking.deleteMany();
+  await prisma.supportCategory.deleteMany();
   const catPeer = await prisma.supportCategory.create({
     data: {
       slug: 'someone-to-listen',
