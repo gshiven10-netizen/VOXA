@@ -185,6 +185,7 @@ model User {
   moodCheckIns          MoodCheckIn[]
   passwordResetTokens   PasswordResetToken[]
   pushSubscriptions     PushSubscription[]
+  aiMessages            AiMessage[]
 
   @@index([email])
   @@index([role])
@@ -683,4 +684,16 @@ model PushSubscription {
   createdAt DateTime @default(now())
 
   @@index([userId])
+}
+
+model AiMessage {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role      String
+  content   String
+  actions   Json?
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
 }

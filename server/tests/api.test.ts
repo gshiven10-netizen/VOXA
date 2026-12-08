@@ -959,3 +959,102 @@ describe('ICE servers, Audio Circles, Contact Chat, Moods & WebRTC Analytics', (
     expect([403, 404]).toContain(msgAfterBlock.status);
   });
 });
+
+describe('AI Companion, Wellbeing Insights & Safety Triage', () => {
+  it('requires authentication for AI companion endpoints', async () => {
+    const res = await request(app).get('/api/v1/ai/companion');
+    expect(res.status).toBe(401);
+  });
+
+  it('runs agentic tools (mood log, breathing, audio circles) and persists companion chat history', async () => {
+    const clearBefore = await request(app)
+      .delete('/api/v1/ai/companion')
+      .set('Authorization', `Bearer ${memberToken}`);
+    expect(clearBefore.status).toBe(200);
+
+    const post1 = await request(app)
+      .post('/api/v1/ai/companion')
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({ message: 'I feel anxious today and want to find an open audio circle' });
+
+    expect(post1.status).toBe(201);
+    expect(post1.body.data.reply).toBeTruthy();
+    const actionTypes = post1.body.data.actions.map((a: { type: string }) => a.type);
+    expect(actionTypes).toContain('MOOD_LOGGED');
+    expect(actionTypes).toContain('BREATHING');
+    expect(actionTypes).toContain('NAVIGATE');
+
+    const historyRes = await request(app)
+      .get('/api/v1/ai/companion')
+      .set('Authorization', `Bearer ${memberToken}`);
+    expect(historyRes.status).toBe(200);
+    expect(historyRes.body.data.messages.length).toBeGreaterThanOrEqual(2);
+
+    // Log another mood via companion to ensure >=2 entries for insights
+    const post2 = await request(app)
+      .post('/api/v1/ai/companion')
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({ message: 'Now I feel calm after breathing' });
+    expect(post2.status).toBe(201);
+
+    const insightsRes = await request(app)
+      .get('/api/v1/ai/mood-insights')
+      .set('Authorization', `Bearer ${memberToken}`);
+    expect(insightsRes.status).toBe(200);
+    expect(insightsRes.body.data.summary).toBeTruthy();
+    expect(insightsRes.body.data.stats.totalEntries).toBeGreaterThanOrEqual(2);
+
+    // Crisis signal triggers helplines tool
+    const crisisRes = await request(app)
+      .post('/api/v1/ai/companion')
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({ message: 'I feel hopeless and want to hurt myself' });
+    expect(crisisRes.status).toBe(201);
+    expect(crisisRes.body.data.crisisDetected).toBe(true);
+    expect(crisisRes.body.data.actions.some((a: { type: string }) => a.type === 'HELPLINES')).toBe(true);
+
+    // Clearing removes persisted companion messages
+    const delRes = await request(app)
+      .delete('/api/v1/ai/companion')
+      .set('Authorization', `Bearer ${memberToken}`);
+    expect(delRes.status).toBe(200);
+
+    const afterClear = await request(app)
+      .get('/api/v1/ai/companion')
+      .set('Authorization', `Bearer ${memberToken}`);
+    expect(afterClear.status).toBe(200);
+    expect(afterClear.body.data.messages).toHaveLength(0);
+  });
+
+  it('allows ADMIN to run advisory AI triage on a report and blocks non-admin access', async () => {
+    const me2 = await request(app)
+      .get('/api/v1/users/me')
+      .set('Authorization', `Bearer ${member2Token}`);
+    expect(me2.status).toBe(200);
+    const targetUserId = me2.body.data.user.id as string;
+
+    const createReport = await request(app)
+      .post('/api/v1/reports')
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({
+        reportedUserId: targetUserId,
+        category: 'HARASSMENT',
+        description: 'Repeated verbal hostility and intimidating remarks during audio circle.',
+      });
+    expect(createReport.status).toBe(201);
+    const reportId = createReport.body.data.id as string;
+
+    const memberTriage = await request(app)
+      .post(`/api/v1/ai/triage-report/${reportId}`)
+      .set('Authorization', `Bearer ${memberToken}`);
+    expect(memberTriage.status).toBe(403);
+
+    const adminTriage = await request(app)
+      .post(`/api/v1/ai/triage-report/${reportId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(adminTriage.status).toBe(200);
+    expect(adminTriage.body.data.advisorySeverity).toBe('HIGH');
+    expect(adminTriage.body.data.advisoryNotice).toContain('Advisory AI triage');
+    expect(adminTriage.body.data.recommendedAction).toBeTruthy();
+  });
+});

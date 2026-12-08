@@ -27,6 +27,7 @@ import paymentRoutes from './routes/payment.routes.js';
 import supportRoutes from './routes/support.routes.js';
 import userRoutes from './routes/user.routes.js';
 import adminRoutes from './routes/admin.routes.js';
+import aiRoutes from './routes/ai.routes.js';
 
 const app = express();
 const PORT = parseInt(process.env.PORT ?? '5001', 10);
@@ -145,6 +146,7 @@ app.use('/api/v1/reports', reportRoutes);
 app.use('/api/v1/payments', paymentRoutes);
 app.use('/api/v1/support-resources', supportRoutes);
 app.use('/api/v1/admin', adminRoutes);
+app.use('/api/v1/ai', aiRoutes);
 
 // 404 for unknown API routes
 app.use('/api', (_req: Request, res: Response) => {

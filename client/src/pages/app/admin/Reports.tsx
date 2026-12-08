@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { LifeBuoy, ShieldAlert, CheckCircle2, FileX } from 'lucide-react';
+import { LifeBuoy, ShieldAlert, CheckCircle2, FileX, Sparkles } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/useToast';
 import { Badge, Button, Card, EmptyState, Field, Modal, PageLoader, Select, Textarea } from '@/components/ui';
@@ -31,6 +31,16 @@ interface SafetyCaseItem {
   reportedUser?: { email: string; profile?: { displayName?: string } | null } | null;
 }
 
+interface ReportTriageBrief {
+  reportId: string;
+  advisorySeverity: 'LOW' | 'MEDIUM' | 'HIGH';
+  rationale: string;
+  recommendedAction: string;
+  recentReports24h: number;
+  totalReportsAgainstUser: number;
+  advisoryNotice: string;
+}
+
 const sevTone: Record<string, 'red' | 'amber' | 'neutral' | 'teal'> = {
   CRITICAL: 'red', HIGH: 'red', MEDIUM: 'amber', LOW: 'neutral',
 };
@@ -45,6 +55,8 @@ export default function AdminReportsPage() {
   const [caseNotes, setCaseNotes] = useState('');
   const [caseStatus, setCaseStatus] = useState<CaseStatus>('IN_REVIEW');
   const [caseSeverity, setCaseSeverity] = useState<Severity>('HIGH');
+  const [triageById, setTriageById] = useState<Record<string, ReportTriageBrief>>({});
+  const [triagingId, setTriagingId] = useState<string | null>(null);
 
   const { data: reports, isLoading } = useQuery({
     queryKey: ['admin', 'reports'],
@@ -85,6 +97,20 @@ export default function AdminReportsPage() {
       setCaseAction(null);
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not update the case.', 'error');
+    }
+  };
+
+  const runAiTriage = async (reportId: string) => {
+    setTriagingId(reportId);
+    try {
+      const brief = await api<ReportTriageBrief>(`/api/v1/ai/triage-report/${reportId}`, {
+        method: 'POST',
+      });
+      setTriageById((prev) => ({ ...prev, [reportId]: brief }));
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not run AI triage brief.', 'error');
+    } finally {
+      setTriagingId(null);
     }
   };
 
@@ -156,10 +182,41 @@ export default function AdminReportsPage() {
                       {r.reporter.profile?.displayName ?? r.reporter.email} reported {r.reportedUser.profile?.displayName ?? r.reportedUser.email}
                     </p>
                     {r.resolutionNotes && <p className="mt-1.5 text-xs text-teal-700">Resolution: {r.resolutionNotes}</p>}
+                    {triageById[r.id] && (
+                      <div className="mt-3 rounded-xl border border-teal-200 bg-teal-50/60 p-3 text-xs text-ink-700">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="flex items-center gap-1 font-semibold text-teal-900">
+                            <Sparkles size={12} /> Advisory AI Triage
+                          </span>
+                          <Badge tone={sevTone[triageById[r.id].advisorySeverity] ?? 'neutral'}>
+                            {triageById[r.id].advisorySeverity.toLowerCase()} severity
+                          </Badge>
+                          <span className="text-ink-500">
+                            24h reports: {triageById[r.id].recentReports24h} · Total: {triageById[r.id].totalReportsAgainstUser}
+                          </span>
+                        </div>
+                        <p className="mt-1.5 leading-relaxed">{triageById[r.id].rationale}</p>
+                        <p className="mt-1 font-medium text-teal-900">
+                          Suggested action: {triageById[r.id].recommendedAction}
+                        </p>
+                        <p className="mt-1 text-[11px] text-ink-500">{triageById[r.id].advisoryNotice}</p>
+                      </div>
+                    )}
                   </div>
-                  <Button size="sm" variant="outline" icon={<CheckCircle2 size={14} />} onClick={() => { setResolving(r); setResolution(r.resolutionNotes ?? ''); setResolveStatus(r.status === 'OPEN' ? 'RESOLVED' : r.status); }}>
-                    {r.status === 'OPEN' ? 'Resolve' : 'Update'}
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon={<Sparkles size={14} />}
+                      loading={triagingId === r.id}
+                      onClick={() => void runAiTriage(r.id)}
+                    >
+                      AI Triage Brief
+                    </Button>
+                    <Button size="sm" variant="outline" icon={<CheckCircle2 size={14} />} onClick={() => { setResolving(r); setResolution(r.resolutionNotes ?? ''); setResolveStatus(r.status === 'OPEN' ? 'RESOLVED' : r.status); }}>
+                      {r.status === 'OPEN' ? 'Resolve' : 'Update'}
+                    </Button>
+                  </div>
                 </div>
               </Card>
             ))}

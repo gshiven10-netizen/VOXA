@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { History as HistoryIcon, MessageSquareWarning, Ban, Star, Smile } from 'lucide-react';
+import { History as HistoryIcon, MessageSquareWarning, Ban, Star, Smile, Sparkles } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
@@ -16,6 +16,13 @@ interface MoodEntry {
   score: number;
   note?: string | null;
   createdAt: string;
+}
+
+interface MoodInsightsResponse {
+  summary: string;
+  highlights: string[];
+  suggestion: string;
+  providerMode: string;
 }
 
 const statusTone: Record<string, 'teal' | 'amber' | 'red' | 'neutral' | 'green'> = {
@@ -51,6 +58,12 @@ export default function HistoryPage() {
     queryFn: () => api<{ items: MoodEntry[] }>('/api/v1/users/moods'),
   });
   const moods = moodsData?.items ?? [];
+
+  const { data: insightsData } = useQuery({
+    queryKey: ['ai', 'mood-insights', moods.length],
+    queryFn: () => api<MoodInsightsResponse>('/api/v1/ai/mood-insights'),
+    enabled: moods.length >= 2,
+  });
   const beforeMoods = moods.filter((m) => m.phase === 'BEFORE');
   const afterMoods = moods.filter((m) => m.phase === 'AFTER');
   const avgBefore = beforeMoods.length
@@ -145,6 +158,22 @@ export default function HistoryPage() {
                   <span className="font-medium text-ink-800">{m.mood}:</span> {m.note}
                 </p>
               ))}
+            </div>
+          )}
+          {insightsData && (
+            <div className="rounded-xl border border-teal-200/80 bg-teal-50/50 p-3.5 text-xs text-ink-700">
+              <p className="flex items-center gap-1.5 font-semibold text-teal-800">
+                <Sparkles size={13} /> AI Wellbeing Reflection
+              </p>
+              <p className="mt-1 leading-relaxed">{insightsData.summary}</p>
+              {insightsData.highlights.length > 0 && (
+                <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-ink-600">
+                  {insightsData.highlights.map((h) => (
+                    <li key={h}>{h}</li>
+                  ))}
+                </ul>
+              )}
+              <p className="mt-1.5 font-medium text-teal-900">Next step: {insightsData.suggestion}</p>
             </div>
           )}
         </Card>

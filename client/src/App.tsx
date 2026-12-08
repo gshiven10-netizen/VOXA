@@ -41,6 +41,7 @@ const SettingsPage = lazy(() => import('@/pages/app/Settings'));
 const ContactsPage = lazy(() => import('@/pages/app/Contacts'));
 const AudioCirclesPage = lazy(() => import('@/pages/app/AudioCircles'));
 const RandomTalkPage = lazy(() => import('@/pages/app/RandomTalk'));
+const AiCompanionPage = lazy(() => import('@/pages/app/AiCompanion'));
 const HelpPage = lazy(() => import('@/pages/app/Help'));
 
 // Listener
@@ -118,6 +119,7 @@ export default function App() {
           <Route path="/notifications" element={<NotificationsPage />} />
           <Route path="/random" element={<RandomTalkPage />} />
           <Route path="/circles" element={<AudioCirclesPage />} />
+          <Route path="/ai-companion" element={<AiCompanionPage />} />
           <Route path="/contacts" element={<ContactsPage />} />
           <Route path="/payments" element={<PaymentsPage />} />
           <Route path="/settings" element={<SettingsPage />} />

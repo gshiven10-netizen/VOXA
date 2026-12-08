@@ -258,10 +258,17 @@ export default function RandomTalkPage() {
             <Clock size={12} /> Waiting {Math.floor(waitedSeconds / 60)}m {waitedSeconds % 60}s
             {waitedSeconds >= 15 && language !== 'Any' && ' · broadened to any language'}
           </p>
-          <div className="mt-6 flex justify-center gap-3">
+          <div className="mt-6 flex flex-wrap justify-center gap-3">
             <Button variant="outline" icon={<X size={15} />} onClick={() => void cancelQueue()}>
               Leave queue
             </Button>
+            {waitedSeconds >= 15 && (
+              <Link to="/ai-companion">
+                <Button variant="secondary" icon={<Sparkles size={15} />}>
+                  Chat with VOXA AI Companion while waiting
+                </Button>
+              </Link>
+            )}
           </div>
           <div className="mx-auto mt-6 max-w-md text-left">
             <BreathingWidget compact />
