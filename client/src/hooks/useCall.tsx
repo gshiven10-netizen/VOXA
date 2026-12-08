@@ -185,6 +185,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const callQualityRef = useRef<CallQualityMetrics | null>(null);
   callQualityRef.current = callQuality;
   const iceRestartTimerRef = useRef<number | null>(null);
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
   const localMonitorRef = useRef<{ sample: () => number; stop: () => void } | null>(null);
   const remoteMonitorRef = useRef<{ sample: () => number; stop: () => void } | null>(null);
   const iceServersCacheRef = useRef<{ fetchedAt: number; servers: RTCIceServer[] } | null>(null);
@@ -272,6 +273,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
     if (iceRestartTimerRef.current !== null) {
       window.clearTimeout(iceRestartTimerRef.current);
       iceRestartTimerRef.current = null;
+    }
+    if (wakeLockRef.current) {
+      void wakeLockRef.current.release().catch(() => undefined);
+      wakeLockRef.current = null;
     }
     setAudioBlocked(false);
     setAudioLevels({ local: 0, remote: 0 });
@@ -449,6 +454,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
         let activeNotified = false;
         const markConnected = () => {
           if (phaseRef.current?.session.id !== sessionId || phaseRef.current?.phase === 'ended') return;
+          if (!wakeLockRef.current && 'wakeLock' in navigator) {
+            void navigator.wakeLock
+              .request('screen')
+              .then((sentinel) => {
+                wakeLockRef.current = sentinel;
+              })
+              .catch(() => undefined);
+          }
           setCall((c) => {
             if (!c || c.session.id !== sessionId || c.phase === 'ended') return c;
             if (c.phase !== 'active') playCallCue('connected');

@@ -80,6 +80,18 @@ router.post('/initiate', requireAuth, async (req: AuthenticatedRequest, res: Res
       }
     }
 
+    // Expire stale unaccepted rings (> 2 min old) so crashed calls never block re-dialing.
+    const staleCutoff = new Date(Date.now() - 2 * 60_000);
+    await prisma.callSession.updateMany({
+      where: {
+        memberId,
+        hostId: data.hostId,
+        status: { in: [SessionStatus.REQUESTED, SessionStatus.PENDING_ACCEPTANCE] },
+        createdAt: { lt: staleCutoff },
+      },
+      data: { status: SessionStatus.CANCELLED, endedAt: new Date() },
+    });
+
     // Duplicate-request prevention: no repeated ring while one is open.
     const openDuplicate = await prisma.callSession.findFirst({
       where: {
@@ -91,6 +103,18 @@ router.post('/initiate', requireAuth, async (req: AuthenticatedRequest, res: Res
     });
     if (openDuplicate) {
       throw new AppError('You already have an open call request with this person.', 409);
+    }
+
+    // Busy check: avoid ringing someone who is already in an active conversation.
+    const hostBusy = await prisma.callSession.findFirst({
+      where: {
+        OR: [{ hostId: data.hostId }, { memberId: data.hostId }],
+        status: { in: [SessionStatus.CONNECTING, SessionStatus.ACTIVE] },
+      },
+      select: { id: true },
+    });
+    if (hostBusy) {
+      throw new AppError('This person is currently on another call.', 409);
     }
 
     const sessionNumber = `SES-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
@@ -175,7 +199,8 @@ router.get('/ice-servers', requireAuth, (req: AuthenticatedRequest, res: Respons
     { urls: 'stun:stun1.l.google.com:19302' },
   ];
 
-  const turnUrls = process.env.TURN_URLS?.split(',').map((u) => u.trim()).filter(Boolean) ?? [];
+  const rawTurn = process.env.TURN_URLS || process.env.TURN_URL || '';
+  const turnUrls = rawTurn.split(',').map((u) => u.trim()).filter(Boolean);
   const turnSecret = process.env.TURN_SECRET;
   if (turnUrls.length > 0 && turnSecret) {
     const ttlSeconds = 3600;

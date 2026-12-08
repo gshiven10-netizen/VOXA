@@ -845,4 +845,56 @@ describe('ICE servers, Audio Circles, Contact Chat, Moods & WebRTC Analytics', (
       .send({ endpoint });
     expect(unsub.status).toBe(200);
   });
+
+  it('prevents calling a busy user and supports TURN_URL fallback', async () => {
+    const prevTurn = process.env.TURN_URL;
+    process.env.TURN_URL = 'turn:turn.example.com:3478';
+    process.env.TURN_USERNAME = 'u';
+    process.env.TURN_CREDENTIAL = 'p';
+    try {
+      const iceRes = await request(app)
+        .get('/api/v1/calls/ice-servers')
+        .set('Authorization', `Bearer ${memberToken}`);
+      expect(iceRes.status).toBe(200);
+      expect(iceRes.body.data.iceServers.some((s: { urls: string | string[] }) => String(s.urls).includes('turn.example.com'))).toBe(true);
+    } finally {
+      if (prevTurn === undefined) delete process.env.TURN_URL;
+      else process.env.TURN_URL = prevTurn;
+      delete process.env.TURN_USERNAME;
+      delete process.env.TURN_CREDENTIAL;
+    }
+
+    // Create 3 users: caller1 puts host in CONNECTING, caller2 gets 409 busy
+    const [u1, u2, host] = await Promise.all([
+      request(app).post('/api/v1/auth/register').send({ email: `busy1.${Date.now()}@example.com`, password: 'Password@123', displayName: 'Busy 1', role: 'MEMBER' }),
+      request(app).post('/api/v1/auth/register').send({ email: `busy2.${Date.now()}@example.com`, password: 'Password@123', displayName: 'Busy 2', role: 'MEMBER' }),
+      request(app).post('/api/v1/auth/register').send({ email: `busyh.${Date.now()}@example.com`, password: 'Password@123', displayName: 'Busy Host', role: 'MEMBER' }),
+    ]);
+
+    // Connect u1 <-> host and u2 <-> host
+    const req1 = await request(app).post('/api/v1/users/connections').set('Authorization', `Bearer ${u1.body.data.token}`).send({ voxaId: host.body.data.user.voxaId });
+    await request(app).put(`/api/v1/users/connections/${req1.body.data.connection.id}`).set('Authorization', `Bearer ${host.body.data.token}`).send({ action: 'ACCEPT' });
+    const req2 = await request(app).post('/api/v1/users/connections').set('Authorization', `Bearer ${u2.body.data.token}`).send({ voxaId: host.body.data.user.voxaId });
+    await request(app).put(`/api/v1/users/connections/${req2.body.data.connection.id}`).set('Authorization', `Bearer ${host.body.data.token}`).send({ action: 'ACCEPT' });
+
+    const call1 = await request(app)
+      .post('/api/v1/calls/initiate')
+      .set('Authorization', `Bearer ${u1.body.data.token}`)
+      .send({ hostId: host.body.data.user.id, sessionType: 'COMMUNITY_VOICE' });
+    expect(call1.status).toBe(201);
+
+    // Move call1 to ACTIVE via status endpoint
+    const activeRes = await request(app)
+      .put(`/api/v1/calls/${call1.body.data.id}/status`)
+      .set('Authorization', `Bearer ${host.body.data.token}`)
+      .send({ status: 'ACTIVE' });
+    expect(activeRes.status).toBe(200);
+
+    const busyAttempt = await request(app)
+      .post('/api/v1/calls/initiate')
+      .set('Authorization', `Bearer ${u2.body.data.token}`)
+      .send({ hostId: host.body.data.user.id, sessionType: 'COMMUNITY_VOICE' });
+    expect(busyAttempt.status).toBe(409);
+    expect(String(busyAttempt.body.error).toLowerCase()).toContain('another call');
+  });
 });

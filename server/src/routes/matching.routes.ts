@@ -19,9 +19,20 @@ const OPEN_CALL_STATUSES = [
   SessionStatus.ACTIVE,
 ];
 
+const STALE_QUEUE_MS = 3 * 60_000;
+
+async function expireStaleQueueRequests() {
+  const cutoff = new Date(Date.now() - STALE_QUEUE_MS);
+  await prisma.matchRequest.updateMany({
+    where: { status: MatchRequestStatus.WAITING, createdAt: { lt: cutoff } },
+    data: { status: MatchRequestStatus.EXPIRED },
+  });
+}
+
 // GET /api/v1/matching/pool-stats - live count of connected users & waiting queue
 router.get('/pool-stats', requireAuth, async (_req: AuthenticatedRequest, res: Response, next) => {
   try {
+    await expireStaleQueueRequests();
     const waitingInQueue = await prisma.matchRequest.count({
       where: { status: MatchRequestStatus.WAITING },
     });
@@ -40,6 +51,7 @@ router.get('/pool-stats', requireAuth, async (_req: AuthenticatedRequest, res: R
 // POST /api/v1/matching/request
 router.post('/request', requireAuth, async (req: AuthenticatedRequest, res: Response, next) => {
   try {
+    await expireStaleQueueRequests();
     const schema = z.object({
       categoryId: z.string().optional(),
       preferredLanguage: z.string().default('Any'),

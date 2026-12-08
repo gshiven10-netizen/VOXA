@@ -25,6 +25,7 @@ import {
   LogOut,
   Wallet,
   Menu,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -186,6 +187,33 @@ export function AppLayout() {
   };
 
   const unreadChatCount = connSummary?.totalUnreadMessages ?? 0;
+  const totalUnread = unreadCount + unreadChatCount;
+  const [networkOnline, setNetworkOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
+
+  useEffect(() => {
+    const onOffline = () => setNetworkOnline(false);
+    const onOnline = () => {
+      setNetworkOnline(true);
+      void queryClient.invalidateQueries({ queryKey: ['connections'] });
+      void queryClient.invalidateQueries({ queryKey: ['notifications'] });
+    };
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [queryClient]);
+
+  useEffect(() => {
+    const baseTitle = 'VOXA — A conversation can change how you feel';
+    document.title = totalUnread > 0 ? `(${totalUnread}) ${baseTitle}` : baseTitle;
+    return () => {
+      document.title = baseTitle;
+    };
+  }, [totalUnread]);
 
   const nav = navByRole[user?.role ?? 'MEMBER'] ?? navByRole.MEMBER;
 
@@ -299,6 +327,12 @@ export function AppLayout() {
 
           <main id="main" className="flex-1 p-4 sm:p-6 lg:p-8">
             <div className="mx-auto w-full max-w-5xl">
+              {!networkOnline && (
+                <div className="mb-4 flex items-center gap-2 rounded-2xl border border-amber-500/35 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900">
+                  <WifiOff size={15} className="shrink-0 text-amber-700" />
+                  <span>You appear to be offline — reconnecting automatically once signal returns.</span>
+                </div>
+              )}
               {showPushPrompt && user?.role !== 'ADMIN' && (
                 <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-teal-600/25 bg-teal-50/70 px-4 py-3 text-sm">
                   <div className="flex items-center gap-2.5 text-ink-800">

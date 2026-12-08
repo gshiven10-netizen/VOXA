@@ -230,6 +230,28 @@ export default function AudioCirclesPage() {
         attachRemoteStream(peerSocketId, stream);
       };
 
+      pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === 'disconnected' && pc.signalingState === 'stable') {
+          window.setTimeout(() => {
+            if (pc.iceConnectionState !== 'disconnected' || pc.signalingState !== 'stable') return;
+            void (async () => {
+              try {
+                pc.restartIce();
+                const offer = await pc.createOffer({ iceRestart: true });
+                await pc.setLocalDescription(offer);
+                getSocket()?.emit('circle:signal', {
+                  toSocketId: peerSocketId,
+                  roomId,
+                  description: pc.localDescription?.toJSON(),
+                });
+              } catch {
+                /* ignore transient renegotiation failure */
+              }
+            })();
+          }, 2000);
+        }
+      };
+
       return pc;
     },
     [attachRemoteStream],
@@ -867,7 +889,7 @@ export default function AudioCirclesPage() {
             </Card>
           )}
 
-          {invitedRoom && (
+          {invitedRoom ? (
             <Card className="flex flex-wrap items-center justify-between gap-3 border-teal-600/30 bg-teal-50/70 p-4">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wide text-teal-700">Invited Circle</p>
@@ -878,7 +900,11 @@ export default function AudioCirclesPage() {
                 Join invited room
               </Button>
             </Card>
-          )}
+          ) : invitedRoomId && !loading ? (
+            <Card className="border-amber-500/30 bg-amber-50 p-4 text-sm text-amber-800">
+              This Audio Circle invite link has ended or is no longer active. Pick another open circle below or start a new one.
+            </Card>
+          ) : null}
 
           {!loading && rooms.length > 0 && (
             <div className="relative">
